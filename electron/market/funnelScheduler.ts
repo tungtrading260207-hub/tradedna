@@ -133,15 +133,16 @@ export class FunnelScheduler {
     return { removedBuffers, removedForecasts };
   }
 
-  async ensureFreshPricesFallback(): Promise<void> {
+  async ensureFreshPricesFallback(force = false): Promise<void> {
     const now = Date.now();
     const wsStale =
       !this.stream.isConnected ||
       this.stream.lastPacketAt === 0 ||
       now - this.stream.lastPacketAt > 5_000;
-    if (!wsStale || this.restFallbackInFlight || now - this.lastRestFallbackAt < 3_000) {
+    if (!force && (!wsStale || this.restFallbackInFlight || now - this.lastRestFallbackAt < 3_000)) {
       return;
     }
+    if (this.restFallbackInFlight) return;
     this.restFallbackInFlight = true;
     this.lastRestFallbackAt = now;
     try {

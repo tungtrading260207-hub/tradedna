@@ -7,11 +7,14 @@ import { BinanceTradeClient, type BinanceTradeCredentials } from "./binanceTrade
 export interface ExecutionSnapshot {
   mode: "PAPER" | "LIVE";
   autoTradeEnabled: boolean;
+  walletBalanceUsdt: number;
+  lockedMarginUsdt: number;
   availableBalanceUsdt: number;
   unrealizedPnlUsd: number;
   unrealizedPnlVnd: number;
   usdtVndRate: number;
   dailyRealizedPnlUsd: number;
+  dailyRealizedPnlVnd: number;
   dailyDrawdownPct: number;
   killSwitchActive: boolean;
   activeCount: number;
@@ -246,7 +249,15 @@ export class ExecutionEngine {
       .sort((a, b) => a.createdAt - b.createdAt);
     const closedOrders = modeOrders.filter((o) => o.status === "CLOSED" || o.status === "CANCELLED");
 
-    const balance = this.getAvailableBalance(config);
+    const rawBalance = this.getAvailableBalance(config);
+    const lockedMarginUsdt = Math.round(
+      openOrders.reduce((sum, o) => sum + (o.qty * o.entryPrice) / Math.max(1, o.leverage), 0) * 100
+    ) / 100;
+    const walletBalanceUsdt =
+      config.executionMode === "PAPER" ? rawBalance : rawBalance + lockedMarginUsdt;
+    const availableBalanceUsdt =
+      config.executionMode === "PAPER" ? Math.max(0, rawBalance - lockedMarginUsdt) : rawBalance;
+
     const unrealizedPnlUsd = Math.round(
       openOrders
         .filter((o) => o.status === "ACTIVE")
@@ -254,7 +265,8 @@ export class ExecutionEngine {
     ) / 100;
     const unrealizedPnlVnd = Math.round(unrealizedPnlUsd * this.usdtVndRate);
     const dailyPnl = this.db.getDailyRealizedPnl(this.getStartOfDayMs(), config.executionMode);
-    const baseCapital = Math.max(100, balance - Math.min(0, dailyPnl));
+    const dailyRealizedPnlVnd = Math.round(dailyPnl * this.usdtVndRate);
+    const baseCapital = Math.max(100, walletBalanceUsdt - Math.min(0, dailyPnl));
     const dailyDrawdownPct = dailyPnl < 0 ? Math.round((Math.abs(dailyPnl) / baseCapital) * 10000) / 100 : 0;
     const killSwitchActive = dailyDrawdownPct >= config.dailyMaxDrawdownPct;
 
@@ -265,11 +277,14 @@ export class ExecutionEngine {
     return {
       mode: config.executionMode,
       autoTradeEnabled: config.autoTradeEnabled,
-      availableBalanceUsdt: Math.round(balance * 100) / 100,
+      walletBalanceUsdt: Math.round(walletBalanceUsdt * 100) / 100,
+      lockedMarginUsdt,
+      availableBalanceUsdt: Math.round(availableBalanceUsdt * 100) / 100,
       unrealizedPnlUsd,
       unrealizedPnlVnd,
       usdtVndRate: this.usdtVndRate,
       dailyRealizedPnlUsd: Math.round(dailyPnl * 100) / 100,
+      dailyRealizedPnlVnd,
       dailyDrawdownPct,
       killSwitchActive,
       activeCount: openOrders.filter((o) => o.status === "ACTIVE").length,
@@ -302,10 +317,10 @@ export class ExecutionEngine {
       throw new Error(`Mã ${input.symbol} hiện đã có vị thế hoặc lệnh chờ đang hoạt động.`);
     }
 
-    // 4. Tính khối lượng theo % Rủi ro & kiểm tra ký quỹ
-    const balance = snap.availableBalanceUsdt;
-    if (balance <= 10) {
-      throw new Error("Số dư USDT khả dụng quá thấp để mở vị thế.");
+    // 4. Tính khối lượng theo % Rủi ro trên Tổng ví & kiểm tra ký quỹ khả dụng còn lại
+    const availBalance = snap.availableBalanceUsdt;
+    if (availBalance <= 10) {
+      throw new Error("Số dư USDT khả dụng (sau ký quỹ) quá thấp để mở thêm vị thế.");
     }
 
     // Tự động giảm nửa rủi ro (2% -> 1%) nếu chuỗi thua liên tiếp >= 3 lệnh gần nhất
@@ -316,7 +331,7 @@ export class ExecutionEngine {
       else break;
     }
     const effectiveRiskPct = lossStreak >= 3 ? config.riskPct * 0.5 : config.riskPct;
-    const riskUsd = balance * (effectiveRiskPct / 100);
+    const riskUsd = snap.walletBalanceUsdt * (effectiveRiskPct / 100);
     const slDist = Math.abs(input.entryPrice - input.slPrice);
     if (slDist <= 0 || input.entryPrice <= 0) {
       throw new Error("Entry và Stop Loss không hợp lệ.");
@@ -325,8 +340,8 @@ export class ExecutionEngine {
     const lev = Math.max(1, Math.min(20, Math.round(input.leverage)));
     const spec = this.symbolSpecs.get(input.symbol);
     let qty = riskUsd / slDist;
-    // Giới hạn ký quỹ tối đa 90% số dư khả dụng cho 1 lệnh
-    const maxNotional = balance * 0.9 * lev;
+    // Giới hạn ký quỹ tối đa 95% số dư khả dụng còn lại cho lệnh mới
+    const maxNotional = availBalance * 0.95 * lev;
     if (qty * input.entryPrice > maxNotional) {
       qty = maxNotional / input.entryPrice;
     }
@@ -505,6 +520,33 @@ export class ExecutionEngine {
       "execution",
       `[${order.mode}] Đóng ${order.side} ${order.symbol} @ ${exitPrice} | PnL: ${netPnl >= 0 ? "+" : ""}${netPnl}$ (${reason})`
     );
+  }
+
+  async closeAllOrders(
+    priceMap: Map<string, number>,
+    reason: string,
+    config: RiskAndEngineConfig
+  ): Promise<ExecutionSnapshot> {
+    const openOrders = this.db
+      .getOrders(200)
+      .filter((o) => o.mode === config.executionMode && (o.status === "ACTIVE" || o.status === "PENDING"));
+
+    for (const ord of openOrders) {
+      const curPrice = priceMap.get(ord.symbol) ?? ord.entryPrice;
+      await this.closeOrCancelOrder(ord.clientOrderId, curPrice, reason, config);
+    }
+
+    if (config.executionMode === "LIVE" && this.credentials) {
+      await this.reconcileLiveState(config);
+      await this.refreshLiveBalanceIfNeeded(config);
+    }
+
+    this.db.appendLog(
+      "WARN",
+      "execution",
+      `[${config.executionMode}] Đã thực thi Đóng tất cả (${openOrders.length} lệnh): ${reason}`
+    );
+    return this.getSnapshot(config);
   }
 
   /**

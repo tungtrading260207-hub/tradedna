@@ -46,6 +46,7 @@ export interface SymbolChartsBundle {
 interface SingleChartProps {
   title: string;
   series: TimeframeSeries;
+  livePrice?: number;
   levels: {
     entry: number;
     sl: number;
@@ -55,7 +56,16 @@ interface SingleChartProps {
   };
 }
 
-function SingleTimeframeChart({ title, series, levels }: SingleChartProps) {
+function formatCompactVol(v: number): string {
+  if (!Number.isFinite(v) || v <= 0) return "0";
+  if (v >= 1_000_000_000) return `${(v / 1_000_000_000).toFixed(1)}B`;
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}K`;
+  return v.toFixed(0);
+}
+
+function SingleTimeframeChart({ title, series, livePrice, levels }: SingleChartProps) {
+  const [hover, setHover] = React.useState<{ x: number; y: number; barIdx: number } | null>(null);
   const allBars = [...series.historyBars, ...series.projectedBars];
   const width = 460;
   const height = 192;
@@ -197,6 +207,26 @@ function SingleTimeframeChart({ title, series, levels }: SingleChartProps) {
     series.waveBasisMtf >= minP &&
     series.waveBasisMtf <= maxP;
 
+  const lastHistBar = series.historyBars[series.historyBars.length - 1];
+  const lastHistVol = lastHistBar?.volume ?? 0;
+  const lastHistMa26 = series.volMa26?.[series.historyBars.length - 1] ?? 0;
+  const volRatio = lastHistMa26 > 0 ? lastHistVol / lastHistMa26 : 0;
+  const refLivePrice =
+    livePrice && livePrice > 0 ? livePrice : lastHistBar?.close ?? 0;
+  const liveInView = refLivePrice >= minP && refLivePrice <= maxP;
+
+  const hoverBar = hover ? allBars[hover.barIdx] : null;
+  const hoverPrice = hover ? maxP - ((hover.y - padTop) / plotH) * totalRange : 0;
+  const hoverIsProjected = hover ? hover.barIdx >= series.historyBars.length : false;
+  const formatBarTime = (ts: number) => {
+    const d = new Date(ts);
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    const mo = String(d.getMonth() + 1).padStart(2, "0");
+    return `${hh}:${mm} ${dd}/${mo}`;
+  };
+
   return (
     <div className="flex flex-col rounded-xl border border-border bg-transparent p-2.5">
       <div className="mb-1 flex items-center justify-between text-[11px]">
@@ -211,7 +241,26 @@ function SingleTimeframeChart({ title, series, levels }: SingleChartProps) {
         )}
       </div>
 
-      <svg viewBox={`0 0 ${width} ${height}`} className="h-40 w-full select-none">
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="h-40 w-full cursor-crosshair select-none"
+        onMouseMove={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return;
+          const sx = ((e.clientX - rect.left) / rect.width) * width;
+          const sy = ((e.clientY - rect.top) / rect.height) * height;
+          if (sx < padLeft || sx > width - padRight || sy < padTop || sy > padTop + plotH) {
+            setHover(null);
+            return;
+          }
+          const idx = Math.max(
+            0,
+            Math.min(allBars.length - 1, Math.floor((sx - padLeft) / stepX))
+          );
+          setHover({ x: padLeft + (idx + 0.5) * stepX, y: sy, barIdx: idx });
+        }}
+        onMouseLeave={() => setHover(null)}
+      >
         {/* Đường lưới ngang */}
         {[0.2, 0.5, 0.8].map((r) => {
           const y = padTop + plotH * r;
@@ -366,10 +415,52 @@ function SingleTimeframeChart({ title, series, levels }: SingleChartProps) {
           <path d={projPath} fill="none" stroke="#fef08a" strokeWidth="1.15" strokeDasharray="3 2" opacity="0.9" />
         )}
 
+        {/* Đường ngang mốc Giá hiện tại */}
+        {liveInView && (
+          <g>
+            <line
+              x1={padLeft}
+              y1={yOf(refLivePrice)}
+              x2={width - padRight}
+              y2={yOf(refLivePrice)}
+              stroke="#e2e8f0"
+              strokeDasharray="2 2"
+              strokeWidth="0.9"
+              opacity="0.7"
+            />
+            <rect
+              x={width - padRight + 2}
+              y={yOf(refLivePrice) - 6}
+              width={58}
+              height={12}
+              rx={2}
+              fill="rgba(226, 232, 240, 0.16)"
+              stroke="rgba(226, 232, 240, 0.5)"
+              strokeWidth="0.6"
+            />
+            <text
+              x={width - padRight + 5}
+              y={yOf(refLivePrice) + 3}
+              fill="#f8fafc"
+              fontSize="8.5"
+              fontFamily="monospace"
+              fontWeight="bold"
+            >
+              {formatP(refLivePrice)}
+            </text>
+          </g>
+        )}
+
         {/* Sub-chart Volume & Chỉ vàng MA26 */}
         <line x1={padLeft} y1={volTop - 4} x2={width - padRight} y2={volTop - 4} stroke="hsl(222 20% 15%)" strokeWidth="1" />
         <text x={width - padRight + 5} y={volTop + 8} fill="#facc15" fontSize="8.5" fontFamily="monospace">
           VOL MA26
+        </text>
+        <text x={width - padRight + 5} y={volTop + 20} fill="hsl(220 15% 75%)" fontSize="8" fontFamily="monospace">
+          V: {formatCompactVol(lastHistVol)}
+        </text>
+        <text x={width - padRight + 5} y={volTop + 31} fill="hsl(220 15% 58%)" fontSize="7.8" fontFamily="monospace">
+          MA: {formatCompactVol(lastHistMa26)} {volRatio > 0 ? `(${volRatio.toFixed(1)}x)` : ""}
         </text>
         {series.historyBars.map((b, i) => {
           const v = b.volume ?? 0;
@@ -404,6 +495,68 @@ function SingleTimeframeChart({ title, series, levels }: SingleChartProps) {
         })}
         {volMa26Path && (
           <path d={volMa26Path} fill="none" stroke="#facc15" strokeWidth="0.65" opacity="0.85" />
+        )}
+
+        {/* Trục chữ thập tương tác (Crosshair) */}
+        {hover && hoverBar && (
+          <g pointerEvents="none">
+            <line
+              x1={hover.x}
+              y1={padTop}
+              x2={hover.x}
+              y2={volTop + volH}
+              stroke="rgba(148, 163, 184, 0.55)"
+              strokeDasharray="3 3"
+              strokeWidth="0.9"
+            />
+            <line
+              x1={padLeft}
+              y1={hover.y}
+              x2={width - padRight}
+              y2={hover.y}
+              stroke="rgba(148, 163, 184, 0.55)"
+              strokeDasharray="3 3"
+              strokeWidth="0.9"
+            />
+            <rect
+              x={width - padRight + 2}
+              y={hover.y - 6}
+              width={58}
+              height={12}
+              rx={2}
+              fill="rgba(250, 204, 21, 0.9)"
+            />
+            <text
+              x={width - padRight + 5}
+              y={hover.y + 3}
+              fill="#090d16"
+              fontSize="8.5"
+              fontFamily="monospace"
+              fontWeight="bold"
+            >
+              {formatP(hoverPrice)}
+            </text>
+            <rect
+              x={padLeft + 2}
+              y={padTop + 1}
+              width={hoverIsProjected ? 136 : 90}
+              height={13}
+              rx={2}
+              fill="rgba(15, 23, 42, 0.85)"
+              stroke="rgba(148, 163, 184, 0.4)"
+              strokeWidth="0.6"
+            />
+            <text
+              x={padLeft + 6}
+              y={padTop + 10}
+              fill="#f8fafc"
+              fontSize="8"
+              fontFamily="monospace"
+            >
+              {formatBarTime(hoverBar.openTime)}
+              {hoverIsProjected ? " (Dự phóng)" : ""}
+            </text>
+          </g>
         )}
       </svg>
 
@@ -476,19 +629,50 @@ export const ForecastChartRow: React.FC<{
             ({bundle.direction})
           </span>
         </div>
-        <span className="text-[11px] text-muted-foreground">
-          Basis 26 (Cam) • MTF 144 (Tím) • Nến Ghost & Mây High/Low Band (Vàng kim)
-        </span>
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10px] text-muted-foreground">
+          <span>
+            <span className="text-orange-400">― Basis26</span>
+          </span>
+          <span>
+            <span className="text-purple-400">┄ MTF144</span>
+          </span>
+          <span>
+            <span className="text-sky-400">┄ Entry</span>
+          </span>
+          <span>
+            <span className="text-rose-400">┄ SL</span>
+          </span>
+          <span>
+            <span className="text-emerald-400">┄ TP3</span>
+          </span>
+          <span>
+            <span className="text-slate-200">⋯ Giá live</span>
+          </span>
+          <span>
+            <span className="text-primary">┆ Hiện tại / Mây Dự phóng</span>
+          </span>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <SingleTimeframeChart
           title="KHUNG 1D — XU HƯỚNG GỐC"
           series={bundle.timeframes.d1}
+          livePrice={displayPrice}
           levels={{ ...levels, showLevels: false }}
         />
-        <SingleTimeframeChart title="KHUNG 1H — CẤU TRÚC KÈO" series={bundle.timeframes.h1} levels={levels} />
-        <SingleTimeframeChart title="KHUNG 5M — ĐIỂM BÓP CÒ" series={bundle.timeframes.m5} levels={levels} />
+        <SingleTimeframeChart
+          title="KHUNG 1H — CẤU TRÚC KÈO"
+          series={bundle.timeframes.h1}
+          livePrice={displayPrice}
+          levels={levels}
+        />
+        <SingleTimeframeChart
+          title="KHUNG 5M — ĐIỂM BÓP CÒ"
+          series={bundle.timeframes.m5}
+          livePrice={displayPrice}
+          levels={levels}
+        />
       </div>
 
       {/* Dòng nhận định AI Local + Ma trận Tình huống (nền trong suốt, đổi màu chữ động) */}

@@ -205,11 +205,14 @@ interface OrderRecord {
 interface ExecutionSnapshot {
   mode: "PAPER" | "LIVE";
   autoTradeEnabled: boolean;
+  walletBalanceUsdt?: number;
+  lockedMarginUsdt?: number;
   availableBalanceUsdt: number;
   unrealizedPnlUsd?: number;
   unrealizedPnlVnd?: number;
   usdtVndRate?: number;
   dailyRealizedPnlUsd: number;
+  dailyRealizedPnlVnd?: number;
   dailyDrawdownPct: number;
   killSwitchActive: boolean;
   activeCount: number;
@@ -231,6 +234,8 @@ declare global {
       getExecutionSnapshot: () => Promise<ExecutionSnapshot | null>;
       placeOrder: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string; snapshot?: ExecutionSnapshot }>;
       closeOrder: (clientOrderId: string, reason?: string) => Promise<{ ok: boolean; error?: string; snapshot?: ExecutionSnapshot }>;
+      closeAllOrders: (reason?: string) => Promise<{ ok: boolean; error?: string; snapshot?: ExecutionSnapshot }>;
+      refreshLiveNow: () => Promise<{ ok: boolean; ts: number }>;
       resetPaperBalance: (balance?: number) => Promise<ExecutionSnapshot | null>;
       controlEngine: (action: "START" | "PAUSE") => Promise<EngineStatus>;
       getConfig: () => Promise<EngineConfig>;
@@ -308,6 +313,8 @@ export default function App() {
   const [selectedSector, setSelectedSector] = useState<string>("ALL");
   const [searchSymbol, setSearchSymbol] = useState("");
   const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [confirmCloseAll, setConfirmCloseAll] = useState(false);
 
   // Form state cho Cấu hình vốn & Vault
   const [draftConfig, setDraftConfig] = useState<EngineConfig | null>(null);
@@ -496,6 +503,35 @@ export default function App() {
     }
   };
 
+  const handleCloseAllOrders = async () => {
+    if (!window.desktopApi) return;
+    if (!confirmCloseAll) {
+      setConfirmCloseAll(true);
+      setTimeout(() => setConfirmCloseAll(false), 4000);
+      return;
+    }
+    setConfirmCloseAll(false);
+    const res = await window.desktopApi.closeAllOrders("Đóng tất cả trên UI");
+    if (res.ok) {
+      if (res.snapshot) setExecutionSnap(res.snapshot);
+      setNotice({ type: "ok", text: "Đã đóng & đồng bộ toàn bộ vị thế / lệnh chờ." });
+    } else {
+      setNotice({ type: "err", text: res.error ?? "Lỗi khi đóng tất cả lệnh." });
+    }
+  };
+
+  const handleRefreshLiveNow = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await window.desktopApi?.refreshLiveNow();
+      await refreshAll();
+      setNotice({ type: "ok", text: "Đã đồng bộ giá live, dự phóng & vị thế mới nhất từ sàn." });
+    } finally {
+      setTimeout(() => setRefreshing(false), 1200);
+    }
+  };
+
   const handleResetPaper = async () => {
     if (!window.desktopApi) return;
     const snap = await window.desktopApi.resetPaperBalance(10_000);
@@ -672,11 +708,12 @@ export default function App() {
               MrTung Brain AI
             </button>
             <button
-              onClick={() => void refreshAll()}
-              className="flex items-center gap-1.5 rounded-lg border border-border bg-transparent px-3 py-1.5 text-xs text-muted-foreground transition hover:border-primary/40 hover:text-foreground"
+              onClick={() => void handleRefreshLiveNow()}
+              disabled={refreshing}
+              className="flex items-center gap-1.5 rounded-lg border border-border bg-transparent px-3 py-1.5 text-xs text-muted-foreground transition hover:border-primary/40 hover:text-foreground disabled:opacity-60"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Làm mới
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin text-primary" : ""}`} />
+              {refreshing ? "Đang đồng bộ..." : "Làm mới"}
             </button>
             <button
               onClick={toggleEngine}
@@ -1549,6 +1586,9 @@ export default function App() {
                   <div className="mt-1 text-xl font-bold text-primary">
                     ${(executionSnap?.availableBalanceUsdt ?? 10000).toLocaleString("en-US")}
                   </div>
+                  <div className="mt-1 font-mono text-[10px] text-muted-foreground">
+                    Tổng ví: ${(executionSnap?.walletBalanceUsdt ?? executionSnap?.availableBalanceUsdt ?? 10000).toLocaleString("en-US")} • Đang ký quỹ: ${(executionSnap?.lockedMarginUsdt ?? 0).toLocaleString("en-US")}
+                  </div>
                 </div>
 
                 <div className="rounded-xl border border-border bg-transparent p-4">
@@ -1588,7 +1628,19 @@ export default function App() {
                     {(executionSnap?.dailyRealizedPnlUsd ?? 0) >= 0 ? "+" : ""}$
                     {executionSnap?.dailyRealizedPnlUsd ?? 0}
                   </div>
-                  <div className="mt-1 text-[10px] text-muted-foreground">
+                  <div
+                    className={`mt-1 font-mono text-[11px] font-semibold ${
+                      (executionSnap?.dailyRealizedPnlUsd ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"
+                    }`}
+                  >
+                    {(executionSnap?.dailyRealizedPnlUsd ?? 0) >= 0 ? "+" : ""}
+                    {(
+                      executionSnap?.dailyRealizedPnlVnd ??
+                      Math.round((executionSnap?.dailyRealizedPnlUsd ?? 0) * (executionSnap?.usdtVndRate ?? 25500))
+                    ).toLocaleString("vi-VN")}{" "}
+                    ₫
+                  </div>
+                  <div className="mt-0.5 text-[10px] text-muted-foreground">
                     {executionSnap?.killSwitchActive
                       ? "KILL-SWITCH ĐANG KHÓA LỆNH MỚI"
                       : `Drawdown ngày: ${executionSnap?.dailyDrawdownPct ?? 0}% / ${config?.dailyMaxDrawdownPct ?? 6}%`}
@@ -1620,9 +1672,25 @@ export default function App() {
 
               {/* Bảng Vị thế Đang mở & Lệnh chờ */}
               <div className="rounded-xl border border-border bg-transparent p-4">
-                <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-primary">
-                  Vị thế Đang mở & Lệnh chờ (ACTIVE / PENDING) — Nhấn vào lệnh để theo dõi 3 biểu đồ dự phóng
-                </h3>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-primary">
+                    Vị thế Đang mở & Lệnh chờ (ACTIVE / PENDING) — Nhấn vào lệnh để theo dõi 3 biểu đồ dự phóng
+                  </h3>
+                  {(executionSnap?.openOrders ?? []).length > 0 && (
+                    <button
+                      onClick={() => void handleCloseAllOrders()}
+                      className={`rounded border px-3 py-1 text-[11px] font-bold transition ${
+                        confirmCloseAll
+                          ? "border-rose-400 bg-rose-500/20 text-rose-300"
+                          : "border-rose-500/50 bg-transparent text-rose-400 hover:border-rose-400"
+                      }`}
+                    >
+                      {confirmCloseAll
+                        ? `Xác nhận đóng hết ${executionSnap?.openOrders.length ?? 0} lệnh?`
+                        : `Đóng tất cả (${executionSnap?.openOrders.length ?? 0})`}
+                    </button>
+                  )}
+                </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead>
@@ -1630,7 +1698,7 @@ export default function App() {
                         <th className="py-2 pr-3">Mã / Hướng</th>
                         <th className="py-2 pr-3">Trạng thái</th>
                         <th className="py-2 pr-3 text-right">Entry / SL / TP</th>
-                        <th className="py-2 pr-3 text-right">Khối lượng / Đòn bẩy</th>
+                        <th className="py-2 pr-3 text-right">Quy mô / Ký quỹ</th>
                         <th className="py-2 pr-3 text-right">PnL (USDT)</th>
                         <th className="py-2 text-right">Thao tác</th>
                       </tr>
@@ -1644,7 +1712,7 @@ export default function App() {
                         </tr>
                       ) : (
                         (executionSnap?.openOrders ?? []).map((o, idx) => {
-                          let liqPriceText = "";
+                          let liqPriceVal = 0;
                           let entryFeeText = "";
                           let isBeMoved = false;
                           try {
@@ -1653,12 +1721,21 @@ export default function App() {
                               entryFeeUsd?: number;
                               breakevenMoved?: boolean;
                             };
-                            if (m.liqPrice) liqPriceText = `Liq: ${m.liqPrice}`;
+                            if (m.liqPrice) liqPriceVal = m.liqPrice;
                             if (m.entryFeeUsd !== undefined) entryFeeText = `Phí mở: $${m.entryFeeUsd.toFixed(2)}`;
                             isBeMoved = Boolean(m.breakevenMoved);
                           } catch {
                             // ignore
                           }
+                          if (!liqPriceVal && o.entryPrice > 0 && o.leverage > 0) {
+                            const rawLiq =
+                              o.side === "LONG"
+                                ? o.entryPrice * (1 - 1 / o.leverage + 0.005)
+                                : o.entryPrice * (1 + 1 / o.leverage - 0.005);
+                            liqPriceVal = o.entryPrice >= 10 ? Math.round(rawLiq * 1000) / 1000 : Number(rawLiq.toPrecision(5));
+                          }
+                          const notionalUsd = Math.round(o.qty * o.entryPrice * 100) / 100;
+                          const marginUsd = Math.round((notionalUsd / Math.max(1, o.leverage)) * 100) / 100;
                           return (
                           <tr
                             key={o.clientOrderId}
@@ -1683,7 +1760,7 @@ export default function App() {
                               </div>
                               <div className="text-[10px] text-muted-foreground">
                                 Mở lúc: {formatTime(o.createdAt)}{" "}
-                                {liqPriceText ? `• ${liqPriceText}` : ""}{" "}
+                                {liqPriceVal > 0 ? `• Liq: ${liqPriceVal}` : ""}{" "}
                                 {entryFeeText ? `• ${entryFeeText}` : ""}
                               </div>
                             </td>
@@ -1698,9 +1775,11 @@ export default function App() {
                               <div className="text-emerald-400">TP: {o.tpPrice}</div>
                             </td>
                             <td className="py-2 pr-3 text-right font-mono">
-                              <div>{o.qty}</div>
-                              <div className="text-[11px] text-muted-foreground">
-                                {o.leverage}x (Risk {o.riskPct}%)
+                              <div className="text-[11px] font-semibold text-foreground">
+                                ${notionalUsd.toLocaleString("en-US")} <span className="text-muted-foreground">({o.qty})</span>
+                              </div>
+                              <div className="text-[10px] text-muted-foreground">
+                                Ký quỹ: ${marginUsd.toLocaleString("en-US")} • {o.leverage}x (Risk {o.riskPct}%)
                               </div>
                             </td>
                             <td
@@ -1778,7 +1857,13 @@ export default function App() {
                                 : "text-muted-foreground"
                             }`}
                           >
-                            {o.pnl >= 0 ? "+" : ""}${o.pnl.toFixed(2)}
+                            <div>
+                              {o.pnl >= 0 ? "+" : ""}${o.pnl.toFixed(2)}
+                            </div>
+                            <div className="text-[10px] font-normal text-muted-foreground">
+                              {o.pnl >= 0 ? "+" : ""}
+                              {Math.round(o.pnl * (executionSnap?.usdtVndRate ?? 25500)).toLocaleString("vi-VN")} ₫
+                            </div>
                           </td>
                         </tr>
                       ))}

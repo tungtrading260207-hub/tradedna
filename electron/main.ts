@@ -224,6 +224,12 @@ function registerIpcHandlers(): void {
   ipcMain.handle("execution:close", (_e, clientOrderId: string, reason?: string) =>
     requestWorker({ type: "CLOSE_ORDER", clientOrderId, reason }, "EXECUTION_ACTION_RESULT")
   );
+  ipcMain.handle("execution:close-all", (_e, reason?: string) =>
+    requestWorker({ type: "CLOSE_ALL_ORDERS", reason }, "EXECUTION_ACTION_RESULT")
+  );
+  ipcMain.handle("engine:refresh-live", () =>
+    requestWorker({ type: "REFRESH_LIVE_NOW" }, "REFRESH_LIVE_DONE")
+  );
   ipcMain.handle("execution:reset-paper", (_e, balance = 10_000) =>
     requestWorker({ type: "RESET_PAPER", balance }, "EXECUTION_SNAPSHOT")
   );

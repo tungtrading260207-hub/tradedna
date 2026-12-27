@@ -19,6 +19,8 @@ type WorkerInboundMessage =
   | { type: "GET_EXECUTION_SNAPSHOT" }
   | { type: "PLACE_ORDER"; payload: PlaceOrderInput }
   | { type: "CLOSE_ORDER"; clientOrderId: string; reason?: string }
+  | { type: "CLOSE_ALL_ORDERS"; reason?: string }
+  | { type: "REFRESH_LIVE_NOW" }
   | { type: "RESET_PAPER"; balance?: number }
   | { type: "GET_CONFIG" }
   | { type: "UPDATE_CONFIG"; payload: Partial<RiskAndEngineConfig> }
@@ -356,6 +358,41 @@ if (parentPort) {
                   payload: { ok: false, error: err instanceof Error ? err.message : String(err) },
                 });
               });
+          }
+          break;
+        case "CLOSE_ALL_ORDERS":
+          if (db && execution) {
+            const priceMap = funnel?.getPriceMap() ?? new Map<string, number>();
+            void execution
+              .closeAllOrders(priceMap, msg.reason ?? "Đóng tất cả trên UI", db.getConfig())
+              .then((snap) => {
+                post({
+                  type: "EXECUTION_ACTION_RESULT",
+                  payload: { ok: true, snapshot: snap },
+                });
+              })
+              .catch((err) => {
+                post({
+                  type: "EXECUTION_ACTION_RESULT",
+                  payload: { ok: false, error: err instanceof Error ? err.message : String(err) },
+                });
+              });
+          }
+          break;
+        case "REFRESH_LIVE_NOW":
+          if (db && funnel) {
+            void (async () => {
+              await funnel!.ensureFreshPricesFallback(true);
+              const cfg = db!.getConfig();
+              if (execution && cfg.executionMode === "LIVE") {
+                await execution.reconcileLiveState(cfg);
+                await execution.refreshLiveBalanceIfNeeded(cfg);
+              }
+              await runLivePricePulse();
+              post({ type: "REFRESH_LIVE_DONE", payload: { ok: true, ts: Date.now() } });
+            })();
+          } else {
+            post({ type: "REFRESH_LIVE_DONE", payload: { ok: false, ts: Date.now() } });
           }
           break;
         case "RESET_PAPER":

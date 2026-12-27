@@ -8,6 +8,8 @@ export interface DesktopApiBridge {
   getExecutionSnapshot: () => Promise<unknown>;
   placeOrder: (payload: Record<string, unknown>) => Promise<unknown>;
   closeOrder: (clientOrderId: string, reason?: string) => Promise<unknown>;
+  closeAllOrders: (reason?: string) => Promise<unknown>;
+  refreshLiveNow: () => Promise<unknown>;
   resetPaperBalance: (balance?: number) => Promise<unknown>;
   controlEngine: (action: "START" | "PAUSE") => Promise<unknown>;
   getConfig: () => Promise<unknown>;
@@ -32,6 +34,8 @@ const api: DesktopApiBridge = {
   getExecutionSnapshot: () => ipcRenderer.invoke("execution:snapshot"),
   placeOrder: (payload) => ipcRenderer.invoke("execution:place", payload),
   closeOrder: (clientOrderId, reason) => ipcRenderer.invoke("execution:close", clientOrderId, reason),
+  closeAllOrders: (reason) => ipcRenderer.invoke("execution:close-all", reason),
+  refreshLiveNow: () => ipcRenderer.invoke("engine:refresh-live"),
   resetPaperBalance: (balance = 10_000) => ipcRenderer.invoke("execution:reset-paper", balance),
   controlEngine: (action) => ipcRenderer.invoke("engine:control", action),
   getConfig: () => ipcRenderer.invoke("config:get"),

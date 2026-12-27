@@ -468,6 +468,15 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
       // AVAXUSDT bị chặn bởi Cooldown 6h; SUIUSDT bị chặn bởi Max 1/ngành -> Chỉ mở duy nhất SOLUSDT!
       expect(snap.activeCount).toBe(1);
       expect(snap.openOrders[0].symbol).toBe("SOLUSDT");
+      // Kiểm tra khấu trừ ký quỹ khỏi Số dư khả dụng (Notional = 40 * 100 = 4000, lev = 10 -> Margin = 400)
+      expect(snap.lockedMarginUsdt).toBeGreaterThan(0);
+      expect(snap.availableBalanceUsdt).toBeLessThan(snap.walletBalanceUsdt);
+
+      // Kiểm tra Đóng tất cả lệnh giải phóng hoàn toàn ký quỹ
+      const closedAll = await engine.closeAllOrders(priceMap, "Test đóng tất cả", autoCfg);
+      expect(closedAll.activeCount).toBe(0);
+      expect(closedAll.lockedMarginUsdt).toBe(0);
+      expect(closedAll.availableBalanceUsdt).toBe(closedAll.walletBalanceUsdt);
     } finally {
       db.close();
     }
