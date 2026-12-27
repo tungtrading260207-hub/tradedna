@@ -1667,6 +1667,16 @@ export default function App() {
                   <div className="mt-1 text-[10px] text-muted-foreground">
                     Đang chạy: {executionSnap?.activeCount ?? 0} • Đã chốt: {executionSnap?.totalClosedTrades ?? 0}
                   </div>
+                  {(executionSnap?.openOrders ?? []).length > 0 && (() => {
+                    const longs = (executionSnap?.openOrders ?? []).filter((o) => o.side === "LONG").length;
+                    const shorts = (executionSnap?.openOrders ?? []).filter((o) => o.side === "SHORT").length;
+                    const oneSided = (longs === 0 || shorts === 0) && longs + shorts >= 3;
+                    return (
+                      <div className={`mt-0.5 font-mono text-[10px] ${oneSided ? "text-amber-400" : "text-muted-foreground"}`}>
+                        Hướng: {longs} LONG • {shorts} SHORT {oneSided ? "(Dồn 1 chiều)" : ""}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -1787,7 +1797,12 @@ export default function App() {
                                 o.pnl >= 0 ? "text-emerald-400" : "text-rose-400"
                               }`}
                             >
-                              {o.pnl >= 0 ? "+" : ""}${o.pnl.toFixed(2)}
+                              <div>
+                                {o.pnl >= 0 ? "+" : ""}${o.pnl.toFixed(2)}
+                              </div>
+                              <div className="text-[10px] font-normal text-muted-foreground">
+                                ROE: {marginUsd > 0 ? `${o.pnl >= 0 ? "+" : ""}${((o.pnl / marginUsd) * 100).toFixed(1)}%` : "0%"}
+                              </div>
                             </td>
                             <td className="py-2 text-right">
                               <button

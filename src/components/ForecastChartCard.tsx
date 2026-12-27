@@ -456,12 +456,17 @@ function SingleTimeframeChart({ title, series, livePrice, levels }: SingleChartP
         <text x={width - padRight + 5} y={volTop + 8} fill="#facc15" fontSize="8.5" fontFamily="monospace">
           VOL MA26
         </text>
-        <text x={width - padRight + 5} y={volTop + 20} fill="hsl(220 15% 75%)" fontSize="8" fontFamily="monospace">
+        <text x={width - padRight + 5} y={volTop + 19} fill="hsl(220 15% 78%)" fontSize="8" fontFamily="monospace">
           V: {formatCompactVol(lastHistVol)}
         </text>
-        <text x={width - padRight + 5} y={volTop + 31} fill="hsl(220 15% 58%)" fontSize="7.8" fontFamily="monospace">
-          MA: {formatCompactVol(lastHistMa26)} {volRatio > 0 ? `(${volRatio.toFixed(1)}x)` : ""}
+        <text x={width - padRight + 5} y={volTop + 29} fill="hsl(220 15% 58%)" fontSize="7.8" fontFamily="monospace">
+          M: {formatCompactVol(lastHistMa26)}
         </text>
+        {volRatio > 0 && (
+          <text x={width - padRight + 5} y={volTop + 39} fill="#facc15" fontSize="7.8" fontFamily="monospace">
+            R: {volRatio.toFixed(1)}x
+          </text>
+        )}
         {series.historyBars.map((b, i) => {
           const v = b.volume ?? 0;
           const cx = padLeft + (i + 0.5) * stepX;

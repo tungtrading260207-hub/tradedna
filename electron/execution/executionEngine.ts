@@ -688,6 +688,9 @@ export class ExecutionEngine {
           .map((o) => String(safeParseJson(o.metaJson).sector ?? ""))
           .filter((s) => s.length > 0)
       );
+      let activeLongs = activeOrders.filter((o) => o.side === "LONG").length;
+      let activeShorts = activeOrders.filter((o) => o.side === "SHORT").length;
+      const maxPerDirection = Math.max(2, Math.ceil(config.maxOpenPositions * 0.75));
       const cooldownMs = 6 * 3600_000;
       const nowMs = Date.now();
 
@@ -695,6 +698,10 @@ export class ExecutionEngine {
         if (item.triggerState !== "GOLDEN_TRIGGER") continue;
         if (item.tier !== "S-TIER" && item.tier !== "A-TIER") continue;
         if (item.direction === "NEUTRAL") continue;
+
+        // Chống dồn 100% lệnh về một hướng
+        if (item.direction === "LONG" && activeLongs >= maxPerDirection) continue;
+        if (item.direction === "SHORT" && activeShorts >= maxPerDirection) continue;
 
         // Chống dồn ngành: tối đa 1 lệnh mỗi ngành tại cùng thời điểm
         if (item.sector && activeSectors.has(item.sector)) {
@@ -735,6 +742,8 @@ export class ExecutionEngine {
             config
           );
           if (item.sector) activeSectors.add(item.sector);
+          if (item.direction === "LONG") activeLongs++;
+          else activeShorts++;
         } catch {
           // Dừng im lặng nếu chạm giới hạn lệnh mở hoặc trùng mã
           break;

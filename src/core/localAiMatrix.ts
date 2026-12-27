@@ -94,7 +94,7 @@ export function evaluateLocalAiMatrix(input: AiMatrixInput): LocalAiVerdict {
         tone: isOrderLong ? "BULLISH" : "BEARISH",
         headline: `ĐỒNG PHA TUYỆT ĐỐI: Cả 3 khung 1D (${p1d}%) • 1H (${p1h}%) • 5M (${p5m}%) đang đẩy đúng hướng ${o.side}!`,
         detail: `Vị thế ${o.side} ${input.symbol} đang nằm trên trục sóng thuận lợi nhất, lực đẩy đa khung hội tụ mạnh.`,
-        actionPlan: o.pnl > 0 ? "Gồng lãi hướng về TP3, có thể dời SL về hòa vốn khi qua TP1." : "Tiếp tục giữ lệnh theo kế hoạch ban đầu.",
+        actionPlan: o.pnl > 0 ? "Giữ SL cấu trúc 1H, gồng lãi hướng TP3 và chốt khi dự phóng đảo chiều hoặc đi ngang >= 0.35R." : "Giữ SL cấu trúc 1H theo kế hoạch ban đầu.",
         tags,
       };
     }
