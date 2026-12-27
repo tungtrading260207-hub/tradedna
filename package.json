@@ -11,7 +11,42 @@
     "preview": "vite preview",
     "test": "vitest run --config vitest.electron.config.ts",
     "electron:build": "node scripts/build-electron.mjs",
-    "electron:start": "npm run build && npm run electron:build && electron ."
+    "electron:start": "npm run build && npm run electron:build && electron .",
+    "dist:win": "npm run build && npm run electron:build && electron-builder --win"
+  },
+  "build": {
+    "appId": "com.mrtung.tradedna",
+    "productName": "TradeDNA",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "public/tradedna.ico",
+      "public/icon-192.png",
+      "public/logo.png"
+    ],
+    "asarUnpack": [
+      "dist-electron/**/*",
+      "public/**/*"
+    ],
+    "win": {
+      "icon": "public/tradedna.ico",
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "portable": {
+      "artifactName": "TradeDNA-Portable-${version}.exe"
+    }
   },
   "dependencies": {
     "clsx": "^2.1.1",
@@ -30,6 +65,7 @@
     "@vitejs/plugin-react-swc": "^3.11.0",
     "autoprefixer": "^10.4.21",
     "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.25.0",
     "postcss": "^8.5.6",
     "tailwindcss": "^3.4.17",

@@ -59,6 +59,8 @@ function resolveAppIcon(): Electron.NativeImage | undefined {
     path.join(__dirname, "../public/icon-192.png"),
     path.join(__dirname, "../public/tradedna.ico"),
     path.join(__dirname, "../public/favicon.ico"),
+    path.join(process.resourcesPath || "", "app.asar.unpacked/public/icon-192.png"),
+    path.join(process.resourcesPath || "", "app.asar.unpacked/public/tradedna.ico"),
     path.join(process.resourcesPath || "", "public/icon-192.png"),
   ];
   for (const p of candidates) {
@@ -143,7 +145,10 @@ function createTray(): void {
 }
 
 function startWorker(): void {
-  const workerPath = path.join(__dirname, "worker.cjs");
+  const unpackedWorker = path.join(process.resourcesPath || "", "app.asar.unpacked/dist-electron/worker.cjs");
+  const workerPath = fs.existsSync(unpackedWorker)
+    ? unpackedWorker
+    : path.join(__dirname, "worker.cjs");
   const dbPath = path.join(app.getPath("userData"), "tradedna-desktop.sqlite");
 
   engineWorker = utilityProcess.fork(workerPath, [], {
