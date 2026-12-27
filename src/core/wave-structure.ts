@@ -10,20 +10,13 @@ function ema(data: number[], period: number): number {
   return res;
 }
 
-/**
- * Tính toán chuỗi giá trị đường Trục Sóng Basis 26 (Donchian Midpoint chu kỳ 26) cho mảng nến
- * Công thức lõi chuẩn: (Max(High_26) + Min(Low_26)) / 2
- * @param bars Mảng nến chứa các trường { high, low, close }
- * @param lookbackBars Mảng nến ngữ cảnh trước đó để bảo đảm các nến đầu tiên có đủ 26 phiên lịch sử
- * @returns Mảng số giá trị Basis 26 tương ứng cho từng nến trong `bars`
- */
-export function computeBasis26Series(
+function computeDonchianMidpointSeries(
   bars: Array<{ high: number; low: number; close?: number }>,
+  period: number,
   lookbackBars?: Array<{ high: number; low: number; close?: number }>
 ): number[] {
   if (!bars || bars.length === 0) return [];
 
-  // Kết hợp ngữ cảnh lịch sử trước đó nếu có
   const fullContext = lookbackBars && lookbackBars.length > 0
     ? [...lookbackBars, ...bars]
     : bars;
@@ -33,7 +26,7 @@ export function computeBasis26Series(
 
   for (let i = 0; i < bars.length; i++) {
     const contextIdx = startIndex + i;
-    const windowStart = Math.max(0, contextIdx - 25); // 26 nến tính cả nến hiện tại
+    const windowStart = Math.max(0, contextIdx - (period - 1));
     const windowSlice = fullContext.slice(windowStart, contextIdx + 1);
 
     if (windowSlice.length === 0) {
@@ -52,11 +45,33 @@ export function computeBasis26Series(
     if (highest === -Infinity || lowest === Infinity) {
       result.push(bars[i].close ?? 0);
     } else {
-      result.push(Number(((highest + lowest) / 2).toFixed(4)));
+      result.push(Number(((highest + lowest) / 2).toFixed(6)));
     }
   }
 
   return result;
+}
+
+/**
+ * Tính toán chuỗi giá trị đường Trục Sóng Basis 26 (Donchian Midpoint chu kỳ 26) cho mảng nến
+ * Công thức lõi chuẩn: (Max(High_26) + Min(Low_26)) / 2
+ */
+export function computeBasis26Series(
+  bars: Array<{ high: number; low: number; close?: number }>,
+  lookbackBars?: Array<{ high: number; low: number; close?: number }>
+): number[] {
+  return computeDonchianMidpointSeries(bars, 26, lookbackBars).map((v) => Number(v.toFixed(4)));
+}
+
+/**
+ * Tính toán chuỗi giá trị Trục MTF 144 (Donchian Midpoint chu kỳ 144) cho mảng nến.
+ * Tạo ra các vùng mặt phẳng cân bằng tự nhiên khi giá không phá đỉnh/đáy 144 phiên.
+ */
+export function computeMtf144Series(
+  bars: Array<{ high: number; low: number; close?: number }>,
+  lookbackBars?: Array<{ high: number; low: number; close?: number }>
+): number[] {
+  return computeDonchianMidpointSeries(bars, 144, lookbackBars);
 }
 
 /**

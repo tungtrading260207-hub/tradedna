@@ -10,7 +10,7 @@ import {
   detectWhaleBlockTrades,
 } from "../../src/core/superIndicatorMath";
 import { calculateTachyonAnalytics } from "../../src/core/tachyon";
-import { computeBasis26Series, computeWaveStructurePro } from "../../src/core/wave-structure";
+import { computeBasis26Series, computeMtf144Series, computeWaveStructurePro } from "../../src/core/wave-structure";
 import type { RingBufferCandle } from "../core/ringBuffer";
 import type { SymbolExchangeSpec } from "../market/binanceFapi";
 
@@ -74,6 +74,7 @@ export interface SingleAssetAnalysisBundle {
     upper2: number[];
     lower2: number[];
     basis26: number[];
+    mtf144: number[];
     waveFastUp: boolean;
     waveBasisUp: boolean;
     waveMtfUp: boolean;
@@ -253,7 +254,7 @@ export function analyzeSingleAsset(params: {
     ? {
         tone: "CAUTION",
         headline: `Giá giãn quá xa phía trên VWAP (${roundP(lastVwap.vwap, curPrice)})`,
-        detail: `Sóng ${wave.status} (Master ${wave.master_index.toFixed(0)}đ), nhưng đang chạm biên trên VWAP — hạn chế mua đuổi.`,
+        detail: `Sóng ${wave.status} (Master ${wave.master_index.toFixed(0)} điểm), nhưng đang chạm biên trên VWAP — hạn chế mua đuổi.`,
       }
     : lastVwap?.isOverextendedDown
     ? {
@@ -458,6 +459,7 @@ export function analyzeSingleAsset(params: {
       upper2: vwapSlice.map((v) => v.upper2),
       lower2: vwapSlice.map((v) => v.lower2),
       basis26: basis26Full.slice(0, displayKl.length),
+      mtf144: computeMtf144Series(displayKl, lookbackKl),
       waveFastUp: wave.isFastUp,
       waveBasisUp: wave.isBasisUp,
       waveMtfUp: wave.isMtfUp,

@@ -299,7 +299,7 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
   const W = 460;
   const H = 192;
   const padL = 8;
-  const padR = 64;
+  const padR = 72;
   const padT = 8;
   const padB = 6;
   const plotW = W - padL - padR;
@@ -587,8 +587,8 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                       <text x={W - padR + 4} y={volTop + 17} fill="hsl(220 15% 78%)" fontSize="7" fontFamily="monospace">
                         V: {formatCompact(lastHistVol)}
                       </text>
-                      <text x={W - padR + 4} y={volTop + 26} fill={volRatio >= 1.5 ? "#facc15" : "hsl(220 15% 65%)"} fontSize="6.8" fontFamily="monospace">
-                        MA: {formatCompact(lastHistMa26)} ({volRatio.toFixed(1)}x)
+                      <text x={W - padR + 4} y={volTop + 26} fill={volRatio >= 1.5 ? "#facc15" : "hsl(220 15% 65%)"} fontSize="6.4" fontFamily="monospace">
+                        MA:{formatCompact(lastHistMa26)} ({volRatio.toFixed(1)}x)
                       </text>
                       {currentPrice >= minP && currentPrice <= maxP && (
                         <g>
@@ -626,11 +626,13 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
               {(() => {
                 const c = bundle.chart2WaveVwap;
                 const bars = c.bars;
+                const mtfSeries = c.mtf144 ?? [];
                 let minP = Infinity;
                 let maxP = -Infinity;
                 bars.forEach((b, i) => {
-                  const lo = Math.min(b.low, c.lower2[i] || b.low);
-                  const hi = Math.max(b.high, c.upper2[i] || b.high);
+                  const mtfV = mtfSeries[i];
+                  const lo = Math.min(b.low, c.lower2[i] || b.low, mtfV > 0 ? mtfV : b.low);
+                  const hi = Math.max(b.high, c.upper2[i] || b.high, mtfV > 0 ? mtfV : b.high);
                   if (lo < minP) minP = lo;
                   if (hi > maxP) maxP = hi;
                 });
@@ -650,7 +652,7 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                     <div className="mb-1 flex flex-wrap items-center justify-between gap-1 text-[11px]">
                       <span className="font-bold text-primary">2. CẤU TRÚC SÓNG (13/26/144) & VWAP</span>
                       <span className="font-mono text-[9.5px] text-muted-foreground">
-                        <span className="text-sky-400">VWAP</span> • <span className="text-orange-400">Basis26</span> • <span className="text-purple-400">±2σ</span>
+                        <span className="text-purple-400">MTF144</span> • <span className="text-sky-400">VWAP</span> • <span className="text-orange-400">Basis26</span> • <span className="text-purple-400/70">±2σ</span>
                       </span>
                       <span className="font-mono text-[10px] text-sky-400">
                         Master {c.masterIndex} điểm ({c.waveStatus})
@@ -687,6 +689,9 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                       <path d={pathOf(c.lower1)} fill="none" stroke="#38bdf8" strokeDasharray="2 3" strokeWidth="0.7" opacity="0.4" />
                       <path d={pathOf(c.vwap)} fill="none" stroke="#38bdf8" strokeWidth="1.3" opacity="0.9" />
                       <path d={pathOf(c.basis26)} fill="none" stroke="#fb923c" strokeWidth="1.1" opacity="0.85" />
+                      {mtfSeries.length > 0 && (
+                        <path d={pathOf(mtfSeries)} fill="none" stroke="#c084fc" strokeWidth="1.35" opacity="0.92" />
+                      )}
                       {bars.map((b, i) => {
                         const cx = padL + (i + 0.5) * stepX;
                         const col = b.close >= b.open ? "#22c55e" : "#ef4444";
@@ -757,7 +762,7 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                     <div className="mb-1 flex flex-wrap items-center justify-between gap-1 text-[11px]">
                       <span className="font-bold text-primary">3. DÒNG TIỀN CÁ MẬP & TRUE CVD</span>
                       <span className="font-mono text-[9.5px] text-muted-foreground">
-                        <span className="text-emerald-400">● Mua/Bẫy Tăng</span> • <span className="text-rose-400">● Bán/Bẫy Giảm</span>
+                        <span className="text-emerald-400">● Cá voi</span> • <span className="text-amber-300">◆ Bẫy</span> • <span className="text-sky-400">▲▼ Phân kỳ CVD</span>
                       </span>
                       <span className={`font-mono font-bold ${toneTextClass(c.aiVerdict.tone)}`}>
                         {c.markers.length} dấu chân
@@ -793,14 +798,40 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                       <path d={cvdPath} fill="none" stroke="#34d399" strokeWidth="1.5" />
                       {c.markers.map((m, idx) => {
                         const cx = padL + (m.barIndex + 0.5) * stepX;
-                        const cy = yOf(vals[m.barIndex] ?? 0);
-                        const isBull = m.kind === "WHALE_BUY" || m.kind === "BEAR_TRAP" || m.kind === "CVD_DIV_BULL";
+                        const cyCvd = yOf(vals[m.barIndex] ?? 0);
+                        const cyPrice = yPrice3(closes[m.barIndex] ?? closes[0] ?? 0);
+                        if (m.kind === "CVD_DIV_BULL" || m.kind === "CVD_DIV_BEAR") {
+                          const isBullDiv = m.kind === "CVD_DIV_BULL";
+                          const col = isBullDiv ? "#22c55e" : "#f43f5e";
+                          const pts = isBullDiv
+                            ? `${cx},${cyPrice - 4.2} ${cx - 3.2},${cyPrice + 2.2} ${cx + 3.2},${cyPrice + 2.2}`
+                            : `${cx},${cyPrice + 4.2} ${cx - 3.2},${cyPrice - 2.2} ${cx + 3.2},${cyPrice - 2.2}`;
+                          return (
+                            <g key={`mk-${idx}`}>
+                              <line x1={cx} y1={cyPrice} x2={cx} y2={cyCvd} stroke={col} strokeDasharray="1.5 2" strokeWidth="0.7" opacity="0.55" />
+                              <polygon points={pts} fill={col} stroke="#090d16" strokeWidth="0.6" />
+                            </g>
+                          );
+                        }
+                        if (m.kind === "BEAR_TRAP" || m.kind === "BULL_TRAP") {
+                          const col = m.kind === "BEAR_TRAP" ? "#22c55e" : "#f43f5e";
+                          return (
+                            <polygon
+                              key={`mk-${idx}`}
+                              points={`${cx},${cyCvd - 3.5} ${cx + 3.5},${cyCvd} ${cx},${cyCvd + 3.5} ${cx - 3.5},${cyCvd}`}
+                              fill={col}
+                              stroke="#090d16"
+                              strokeWidth="0.8"
+                            />
+                          );
+                        }
+                        const isBull = m.kind === "WHALE_BUY";
                         return (
                           <circle
                             key={`mk-${idx}`}
                             cx={cx}
-                            cy={cy}
-                            r="3.2"
+                            cy={cyCvd}
+                            r="3"
                             fill={isBull ? "#22c55e" : "#f43f5e"}
                             stroke="#090d16"
                             strokeWidth="1"
@@ -878,7 +909,7 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                           <g key={`g4-${r}`}>
                             <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="hsl(222 20% 15%)" strokeDasharray="3 4" strokeWidth="1" />
                             <text x={W - padR + 4} y={y + 3} fill="hsl(220 15% 58%)" fontSize="8" fontFamily="monospace">
-                              {v.toFixed(0)}
+                              {Math.abs(v) < 10 ? v.toFixed(2) : Math.abs(v) < 100 ? v.toFixed(1) : v.toFixed(0)}
                             </text>
                           </g>
                         );
@@ -1183,9 +1214,14 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                     Nguy hiểm: Đòn bẩy cao khiến giá thanh lý nằm trong vùng SL — hãy hạ đòn bẩy!
                   </div>
                 )}
-                {(preTrade.limitCrossLong || preTrade.limitCrossShort) && (
+                {preTrade.limitCrossLong && preTrade.inferredSide !== "SHORT" && (
                   <div className="text-[10px] text-amber-400">
-                    Lưu ý LIMIT: Giá đặt đang vượt giá thị trường, nếu khớp ngược chiều có thể thành lệnh MARKET (phí Taker).
+                    Lưu ý LIMIT LONG: Giá đặt cao hơn giá thị trường, lệnh sẽ khớp ngay thành MARKET (phí Taker).
+                  </div>
+                )}
+                {preTrade.limitCrossShort && preTrade.inferredSide !== "LONG" && (
+                  <div className="text-[10px] text-amber-400">
+                    Lưu ý LIMIT SHORT: Giá đặt thấp hơn giá thị trường, lệnh sẽ khớp ngay thành MARKET (phí Taker).
                   </div>
                 )}
                 {formHint && <div className="text-[10px] text-amber-400">{formHint}</div>}

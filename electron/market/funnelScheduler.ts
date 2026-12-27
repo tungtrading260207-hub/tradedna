@@ -136,7 +136,7 @@ export class FunnelScheduler {
     rawSymbol: string,
     interval: SingleAssetInterval
   ): Promise<{ ok: boolean; error?: string; bundle?: SingleAssetAnalysisBundle | null }> {
-    const sym = rawSymbol.trim().toUpperCase();
+    let sym = rawSymbol.trim().toUpperCase();
     if (!sym) return { ok: false, error: "Vui lòng nhập mã hợp lệ." };
     if (!this.tradableSet || this.tradableSet.size === 0) {
       try {
@@ -148,7 +148,11 @@ export class FunnelScheduler {
       }
     }
     if (this.tradableSet && this.tradableSet.size > 0 && !this.tradableSet.has(sym)) {
-      return { ok: false, error: `Mã ${sym} không tồn tại trong danh sách Perpetual USDT-M Binance.` };
+      if (!sym.endsWith("USDT") && this.tradableSet.has(`${sym}USDT`)) {
+        sym = `${sym}USDT`;
+      } else {
+        return { ok: false, error: `Mã ${sym} không tồn tại trong danh sách Perpetual USDT-M Binance.` };
+      }
     }
     this.focusedSymbol = sym;
     this.focusedInterval = interval;
