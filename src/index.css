@@ -1,0 +1,96 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root,
+  .dark {
+    --background: 222 28% 6%;
+    --foreground: 45 30% 92%;
+
+    --card: 222 25% 9%;
+    --card-foreground: 45 25% 92%;
+
+    --popover: 222 28% 8%;
+    --popover-foreground: 45 25% 92%;
+
+    /* Gold — primary signal */
+    --primary: 51 100% 50%;
+    --primary-foreground: 222 47% 8%;
+
+    /* Emerald — buy / active */
+    --secondary: 145 50% 54%;
+    --secondary-foreground: 222 47% 8%;
+
+    --muted: 222 20% 14%;
+    --muted-foreground: 220 15% 68%;
+
+    --accent: 51 90% 55%;
+    --accent-foreground: 222 47% 8%;
+
+    --destructive: 0 75% 55%;
+    --destructive-foreground: 0 0% 98%;
+
+    --border: 222 20% 16%;
+    --input: 222 20% 14%;
+    --ring: 51 100% 50%;
+
+    --radius: 0.625rem;
+
+    --sidebar-background: 222 30% 5%;
+    --sidebar-foreground: 45 20% 85%;
+    --sidebar-border: 222 25% 12%;
+
+    --gradient-gold: linear-gradient(135deg, hsl(51 100% 50%), hsl(42 100% 56%));
+    --gradient-card: linear-gradient(180deg, hsl(222 25% 10%), hsl(222 28% 7%));
+    --gradient-glow: radial-gradient(circle at 50% 0%, hsl(51 100% 50% / 0.12), transparent 65%);
+    --shadow-gold: 0 0 24px hsl(51 100% 50% / 0.22);
+    --shadow-card: 0 4px 24px hsl(222 50% 2% / 0.55);
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html {
+    @apply dark;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    font-feature-settings: "cv11", "ss01";
+    background-image: var(--gradient-glow);
+    background-attachment: fixed;
+  }
+}
+
+@layer utilities {
+  .bg-gradient-gold {
+    background: var(--gradient-gold);
+  }
+  .bg-gradient-card {
+    background: var(--gradient-card);
+  }
+  .shadow-gold {
+    box-shadow: var(--shadow-gold);
+  }
+  .shadow-card {
+    box-shadow: var(--shadow-card);
+  }
+}
+
+/* Custom scrollbar chuẩn Terminal */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: hsl(222 28% 6%);
+}
+::-webkit-scrollbar-thumb {
+  background: hsl(222 20% 20%);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: hsl(51 80% 45% / 0.6);
+}

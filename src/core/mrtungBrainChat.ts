@@ -1,0 +1,508 @@
+import { evaluateLocalAiMatrix } from "./localAiMatrix";
+
+export interface BrainForecastItem {
+  symbol: string;
+  sector: string;
+  tier: "S-TIER" | "A-TIER" | "WATCH" | "AVOID";
+  score: number;
+  direction: "LONG" | "SHORT" | "NEUTRAL";
+  triggerState: "GOLDEN_TRIGGER" | "WAITING_PULLBACK" | "CHASE_BLOCKED" | "WATCHING";
+  triggerReason: string;
+  lastPrice: number;
+  suggestedEntry: number;
+  stopLoss: number;
+  takeProfit1: number;
+  takeProfit3: number;
+  riskRewardRatio: number;
+  effectiveRRAtCurrentPrice: number;
+  entryDriftPct: number;
+  slDistancePct?: number;
+  optimalLeverage: number;
+  tf1d: { bias: "LONG" | "SHORT" | "NEUTRAL"; probability: number; expectedReturnPct: number };
+  tf1h: { bias: "LONG" | "SHORT" | "NEUTRAL"; probability: number; expectedReturnPct: number };
+  tf5m: { bias: "LONG" | "SHORT" | "NEUTRAL"; probability: number; expectedReturnPct: number } | null;
+  fundingRatePct: number | null;
+  takerBuyPct1h: number | null;
+  rsVsBtc24h: number;
+}
+
+export interface BrainMarketContext {
+  totalScanned: number;
+  passedCount: number;
+  rejectedCount: number;
+  sectors: Array<{
+    sector: string;
+    assetCount: number;
+    totalQuoteVolume24h: number;
+    weightedChange24hPct: number;
+    leaderSymbol: string;
+    leaderChange24hPct: number;
+  }>;
+  cleanAssets: Array<{
+    symbol: string;
+    sector: string;
+    lastPrice: number;
+    priceChangePercent: number;
+    rsVsBtc24h: number;
+    quoteVolume24h: number;
+    volatility24hPct?: number;
+    fundingRatePct: number | null;
+    takerBuyPct1h: number | null;
+  }>;
+}
+
+export interface BrainExecutionContext {
+  mode: "PAPER" | "LIVE";
+  autoTradeEnabled: boolean;
+  availableBalanceUsdt: number;
+  dailyRealizedPnlUsd: number;
+  dailyDrawdownPct: number;
+  killSwitchActive: boolean;
+  maxOpenPositions: number;
+  winRatePct: number;
+  openOrders: Array<{
+    symbol: string;
+    side: "LONG" | "SHORT";
+    status: "PENDING" | "ACTIVE" | "CLOSED" | "CANCELLED";
+    entryPrice: number;
+    slPrice: number;
+    tpPrice: number;
+    qty: number;
+    leverage: number;
+    pnl: number;
+  }>;
+}
+
+export interface BrainFullContext {
+  forecastItems: BrainForecastItem[];
+  market: BrainMarketContext | null;
+  execution: BrainExecutionContext | null;
+  livePrices: Record<string, { p: number; c: number }>;
+  selectedSymbol: string | null;
+  lastDiscussedSymbol: string | null;
+  lastDiscussedSector?: string | null;
+  lastIntent?: string | null;
+}
+
+export interface BrainReply {
+  text: string;
+  intent: string;
+  resolvedSymbol: string | null;
+  resolvedSector: string | null;
+  followUpSuggestions: string[];
+}
+
+function normalizeVi(input: string): string {
+  return (input || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function formatUsd(n: number): string {
+  if (n >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1e6) return `$${(n / 1e6).toFixed(1)}M`;
+  return `$${n.toFixed(0)}`;
+}
+
+function detectMentionedSymbol(normQuery: string, ctx: BrainFullContext): string | null {
+  const tokens = normQuery.split(" ").filter((t) => t.length >= 2);
+  const allSymbols = new Set<string>();
+  for (const it of ctx.forecastItems) allSymbols.add(it.symbol);
+  for (const a of ctx.market?.cleanAssets ?? []) allSymbols.add(a.symbol);
+  for (const o of ctx.execution?.openOrders ?? []) allSymbols.add(o.symbol);
+
+  // 1. Khớp chính xác mã có USDT hoặc tên base coin
+  for (const sym of allSymbols) {
+    const lowerSym = sym.toLowerCase();
+    const base = lowerSym.endsWith("usdt") ? lowerSym.slice(0, -4) : lowerSym;
+    const cleanBase = base.startsWith("1000") ? base.slice(4) : base;
+    if (tokens.includes(lowerSym) || tokens.includes(base) || tokens.includes(cleanBase)) {
+      return sym;
+    }
+  }
+  return null;
+}
+
+/**
+ * Trợ lý AI Local MrTung Brain:
+ * - Xưng hô thân thiện, sắc bén theo phong cách Lyly (Em / Anh).
+ * - Đọc trực tiếp dữ liệu live của TradeDNA để giải đáp tức thì trong 0ms.
+ */
+export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply {
+  const norm = normalizeVi(query);
+  if (!norm) {
+    return {
+      intent: "EMPTY",
+      resolvedSymbol: ctx.lastDiscussedSymbol,
+      resolvedSector: ctx.lastDiscussedSector ?? null,
+      followUpSuggestions: ["Kèo nào ngon nhất lúc này?", "Kiểm tra các lệnh đang mở"],
+      text: "Anh cứ gõ câu hỏi về thị trường, mã coin, hoặc các lệnh đang mở, em sẽ kiểm tra dữ liệu live và báo anh ngay ạ.",
+    };
+  }
+
+  // 1. Chào hỏi / Danh tính
+  if (/^(chao|hi|hello|alo|xin chao|hey)\b/.test(norm) || /(ban la ai|ten gi|mrtung brain)/.test(norm)) {
+    return {
+      intent: "GREETING",
+      resolvedSymbol: ctx.lastDiscussedSymbol,
+      resolvedSector: ctx.lastDiscussedSector ?? null,
+      followUpSuggestions: [
+        "Kèo nào ngon nhất lúc này?",
+        "Kiểm tra các lệnh đang mở",
+        "Ngành nào đang hút tiền mạnh?",
+      ],
+      text:
+        "Dạ chào anh! Em là **MrTung Brain** — trợ lý phân tích định lượng chạy cục bộ ngay trên máy của anh.\n" +
+        "Em theo dõi trực tiếp 3 khung **1D → 1H → 5M**, dòng tiền ngành và trạng thái các lệnh đang mở. Anh muốn em soi kèo nào, kiểm tra lệnh đang giữ hay xem dòng tiền ngành ạ?",
+    };
+  }
+
+  const explicitSymbol = detectMentionedSymbol(norm, ctx);
+  const isDeepDive =
+    !explicitSymbol &&
+    /(chi tiet|sau hon|tai sao|vi sao|giai thich|cu the|vi du|co bay|thanh khoan|funding|taker|rs )/.test(
+      norm
+    );
+  const isLevel3Tactical =
+    !explicitSymbol &&
+    /(diem vao|cat lo|chot loi|doi sl|tranh bay|ne bay|quan tri lenh|tp1|tp2|tp3)/.test(norm);
+  const isFollowUp =
+    !explicitSymbol &&
+    (isDeepDive ||
+      isLevel3Tactical ||
+      /(con nay|ma nay|no |vao duoc|giu hay|nen dong|the nao|sao roi)/.test(norm));
+  const targetSymbol = explicitSymbol ?? (isFollowUp ? ctx.lastDiscussedSymbol ?? ctx.selectedSymbol : null);
+
+  // 1.5 Đào sâu chiến thuật Level 2/3 cho mã đang bàn (giống LOCAL_DEEP_DIVE & LOCAL_LEVEL3 của Lyly)
+  if (!explicitSymbol && targetSymbol && (isDeepDive || isLevel3Tactical)) {
+    const fc = ctx.forecastItems.find((i) => i.symbol === targetSymbol);
+    const asset = ctx.market?.cleanAssets.find((a) => a.symbol === targetSymbol);
+    const openOrd = ctx.execution?.openOrders.find((o) => o.symbol === targetSymbol);
+
+    if (fc && isLevel3Tactical) {
+      const tp2 =
+        fc.direction === "LONG"
+          ? fc.suggestedEntry + (fc.takeProfit3 - fc.suggestedEntry) * 0.618
+          : fc.suggestedEntry - (fc.suggestedEntry - fc.takeProfit3) * 0.618;
+      return {
+        intent: "SYMBOL_TACTICAL_LEVEL3",
+        resolvedSymbol: targetSymbol,
+        resolvedSector: fc.sector,
+        followUpSuggestions: [
+          `Giải thích sâu dòng tiền ${targetSymbol}`,
+          "Kiểm tra các lệnh đang mở",
+        ],
+        text:
+          `🎯 **Chiến thuật vào/ra chi tiết cho ${targetSymbol} (${fc.direction} • ${fc.optimalLeverage}x):**\n` +
+          `• **Điểm vào tối ưu:** \`${fc.suggestedEntry}\` (đang lệch \`${fc.entryDriftPct}%\` so với giá hiện tại).\n` +
+          `• **Cắt lỗ chuẩn (SL):** \`${fc.stopLoss}\` (cách Entry \`${fc.slDistancePct ?? "—"}%\`, đã chừa đệm ATR và cách giá thanh lý tối thiểu \`1.5%\`).\n` +
+          `• **Chia tầng chốt lời:** Chốt 40% tại **TP1** \`${fc.takeProfit1}\` và **dời SL về hòa vốn**; chốt 30% tại **TP2** \`${tp2.toPrecision(5)}\`; gồng 30% còn lại tới **TP3** \`${fc.takeProfit3}\` (R:R **1:${fc.riskRewardRatio}**).` +
+          (openOrd ? `\n• *Lưu ý vị thế đang giữ:* PnL hiện tại **${openOrd.pnl >= 0 ? "+" : ""}$${openOrd.pnl.toFixed(2)}**.` : ""),
+      };
+    }
+
+    if (fc && isDeepDive) {
+      const fundingNote =
+        fc.fundingRatePct === null
+          ? "Chưa có"
+          : fc.fundingRatePct >= 0.03
+          ? `**+${fc.fundingRatePct.toFixed(4)}%** (hơi nóng phía Long, đề phòng quét râu)`
+          : fc.fundingRatePct <= -0.03
+          ? `**${fc.fundingRatePct.toFixed(4)}%** (nghiêng Short, cẩn thận Short Squeeze)`
+          : `**${fc.fundingRatePct.toFixed(4)}%** (cân bằng tốt)`;
+      const takerNote =
+        fc.takerBuyPct1h === null
+          ? "Chưa có"
+          : `Mua chủ động **${fc.takerBuyPct1h.toFixed(1)}%** / Bán **${(100 - fc.takerBuyPct1h).toFixed(1)}%**`;
+
+      return {
+        intent: "SYMBOL_DEEP_DIVE_LEVEL2",
+        resolvedSymbol: targetSymbol,
+        resolvedSector: fc.sector,
+        followUpSuggestions: [
+          `Cách chốt lời & dời SL ${targetSymbol}?`,
+          "Kèo nào ngon nhất lúc này?",
+        ],
+        text:
+          `🔬 **Đào sâu Vi cấu trúc & Dòng tiền ${targetSymbol}:**\n` +
+          `• **Bức tranh 3 khung:** 1D \`${fc.tf1d.bias} ${fc.tf1d.probability}%\` (${fc.tf1d.expectedReturnPct}%) | 1H \`${fc.tf1h.bias} ${fc.tf1h.probability}%\` (${fc.tf1h.expectedReturnPct}%) | 5M \`${fc.tf5m ? `${fc.tf5m.bias} ${fc.tf5m.probability}%` : "Đang nạp"}\`.\n` +
+          `• **Áp lực khớp lệnh 1H:** ${takerNote}.\n` +
+          `• **Funding Rate:** ${fundingNote}.\n` +
+          `• **Sức mạnh so với BTC (RS 24h):** **${fc.rsVsBtc24h >= 0 ? "+" : ""}${fc.rsVsBtc24h}%** — ${fc.rsVsBtc24h > 0 ? "đang khỏe hơn Bitcoin" : "đang yếu hơn Bitcoin"}.\n` +
+          (asset ? `• **Thanh khoản 24h:** ${formatUsd(asset.quoteVolume24h)} (Biến động 24h: ${asset.volatility24hPct}%).` : ""),
+      };
+    }
+  }
+
+  // 2. Hỏi về các lệnh đang mở / vị thế / tài khoản / rủi ro
+  if (
+    !explicitSymbol &&
+    /(lenh dang mo|vi the|pnl|loi lo|tai khoan|rui ro|kill switch|so du|giu lenh|dong lenh)/.test(norm)
+  ) {
+    const ex = ctx.execution;
+    if (!ex) {
+      return {
+        intent: "EXECUTION_STATUS",
+        resolvedSymbol: null,
+        resolvedSector: null,
+        followUpSuggestions: ["Kèo nào ngon nhất lúc này?"],
+        text: "Hiện hệ thống chưa tải xong dữ liệu tài khoản và vị thế. Anh đợi vài giây rồi hỏi lại em nhé.",
+      };
+    }
+
+    const lines: string[] = [
+      `📊 **Tình hình Tài khoản (${ex.mode} • ${ex.autoTradeEnabled ? "Full-Auto" : "Semi-Auto"}):**`,
+      `• Số dư khả dụng: **$${ex.availableBalanceUsdt.toLocaleString("en-US")}** | Vị thế mở: **${ex.openOrders.length}/${ex.maxOpenPositions}**`,
+      `• PnL đã chốt hôm nay: **${ex.dailyRealizedPnlUsd >= 0 ? "+" : ""}$${ex.dailyRealizedPnlUsd}** (Drawdown: ${ex.dailyDrawdownPct}% | Kill-Switch: ${ex.killSwitchActive ? "ĐANG KHÓA" : "An toàn"})`,
+    ];
+
+    if (ex.openOrders.length === 0) {
+      lines.push("\nHiện tại chưa có lệnh nào đang mở. Anh có thể hỏi em *\"Kèo nào ngon nhất lúc này?\"* để xem các điểm vào đạt chuẩn ạ.");
+    } else {
+      lines.push("\n**Chi tiết các vị thế đang giữ:**");
+      for (const o of ex.openOrders) {
+        const fc = ctx.forecastItems.find((i) => i.symbol === o.symbol);
+        const liveP = ctx.livePrices[o.symbol]?.p ?? o.entryPrice;
+        const verdict = evaluateLocalAiMatrix({
+          symbol: o.symbol,
+          lastPrice: liveP,
+          direction: o.side,
+          tf1d: fc?.tf1d ?? null,
+          tf1h: fc?.tf1h ?? null,
+          tf5m: fc?.tf5m ?? null,
+          fundingRatePct: fc?.fundingRatePct,
+          takerBuyPct1h: fc?.takerBuyPct1h,
+          rsVsBtc24h: fc?.rsVsBtc24h,
+          activeOrder: {
+            side: o.side,
+            status: o.status === "PENDING" ? "PENDING" : "ACTIVE",
+            entryPrice: o.entryPrice,
+            slPrice: o.slPrice,
+            tpPrice: o.tpPrice,
+            pnl: o.pnl,
+          },
+        });
+        lines.push(
+          `• **${o.symbol} (${o.side} ${o.leverage}x)** | PnL: **${o.pnl >= 0 ? "+" : ""}$${o.pnl.toFixed(2)}** — ${verdict.headline} → *${verdict.actionPlan}*`
+        );
+      }
+    }
+
+    const firstOpen = ex.openOrders[0]?.symbol ?? null;
+    return {
+      intent: "EXECUTION_STATUS",
+      resolvedSymbol: firstOpen,
+      resolvedSector: null,
+      followUpSuggestions: firstOpen
+        ? [
+            `Giải thích sâu dòng tiền ${firstOpen}`,
+            `Cách chốt lời & dời SL ${firstOpen}?`,
+            "Kèo nào ngon nhất lúc này?",
+          ]
+        : ["Kèo nào ngon nhất lúc này?", "Ngành nào đang hút tiền mạnh?"],
+      text: lines.join("\n"),
+    };
+  }
+
+  // 3. Hỏi Kèo Vàng / Kèo ngon nhất lúc này
+  if (
+    !explicitSymbol &&
+    /(keo nao|keo ngon|keo vang|nen vao|mua con nao|short con nao|long con nao|top keo|goi y)/.test(norm)
+  ) {
+    const golden = ctx.forecastItems.filter(
+      (i) => i.triggerState === "GOLDEN_TRIGGER" || i.triggerState === "WAITING_PULLBACK"
+    );
+
+    if (golden.length === 0) {
+      const topWatch = ctx.forecastItems.slice(0, 3);
+      const watchStr =
+        topWatch.length > 0
+          ? topWatch.map((w) => `**${w.symbol}** (${w.score}đ • ${w.triggerReason})`).join("\n• ")
+          : "Hệ thống đang đồng bộ nến 3 khung...";
+      return {
+        intent: "TOP_GOLDEN",
+        resolvedSymbol: topWatch[0]?.symbol ?? null,
+        resolvedSector: topWatch[0]?.sector ?? null,
+        followUpSuggestions: topWatch[0]
+          ? [`Phân tích ${topWatch[0].symbol}`, "Ngành nào đang hút tiền mạnh?"]
+          : ["Ngành nào đang hút tiền mạnh?"],
+        text:
+          "Hiện tại **chưa có mã nào hội tụ đủ cả 3 khung 1D → 1H → 5M** ở trạng thái Kèo Vàng anh ạ. Em không khuyến khích vào bừa khi chưa đủ xác nhận.\n\n**Top mã đang theo dõi sát:**\n• " +
+          watchStr,
+      };
+    }
+
+    const topList = golden.slice(0, 4).map((g) => {
+      const liveP = ctx.livePrices[g.symbol]?.p ?? g.lastPrice;
+      const stateLabel = g.triggerState === "GOLDEN_TRIGGER" ? "🟢 VÀO NGAY" : "🟡 CHỜ HỒI";
+      return `• **${g.symbol}** [${g.tier} ${g.score}đ] — **${g.direction}** (${stateLabel})\n  Giá: \`${liveP}\` | Entry: \`${g.suggestedEntry}\` | SL: \`${g.stopLoss}\` | TP3: \`${g.takeProfit3}\` (R:R 1:${g.riskRewardRatio} • ${g.optimalLeverage}x)\n  *Lý do:* ${g.triggerReason}`;
+    });
+
+    return {
+      intent: "TOP_GOLDEN",
+      resolvedSymbol: golden[0].symbol,
+      resolvedSector: golden[0].sector,
+      followUpSuggestions: [
+        `Giải thích sâu dòng tiền ${golden[0].symbol}`,
+        `Cách chốt lời & dời SL ${golden[0].symbol}?`,
+        "Kiểm tra các lệnh đang mở",
+      ],
+      text: `Dạ, đây là **Top Kèo Vàng** đang đạt chuẩn đồng pha đa khung lúc này ạ:\n\n${topList.join("\n\n")}`,
+    };
+  }
+
+  // 4. Hỏi về Dòng tiền Ngành & Thị trường chung
+  if (
+    !explicitSymbol &&
+    /(nganh nao|dong tien|thi truong|leader|dan song|xu huong chung|sector)/.test(norm)
+  ) {
+    const m = ctx.market;
+    if (!m || m.sectors.length === 0) {
+      return {
+        intent: "MARKET_SECTORS",
+        resolvedSymbol: null,
+        resolvedSector: null,
+        followUpSuggestions: ["Kèo nào ngon nhất lúc này?"],
+        text: "Dữ liệu dòng tiền ngành đang được quét từ Binance Futures, anh đợi vài giây nhé.",
+      };
+    }
+
+    const topSectors = m.sectors
+      .slice(0, 4)
+      .map(
+        (s, idx) =>
+          `${idx + 1}. **${s.sector}** (${s.assetCount} mã) — Vol: **${formatUsd(s.totalQuoteVolume24h)}** | Biến động: **${s.weightedChange24hPct >= 0 ? "+" : ""}${s.weightedChange24hPct}%** | Leader: **${s.leaderSymbol}**`
+      );
+
+    const leaderSym = m.sectors[0]?.leaderSymbol ?? null;
+    return {
+      intent: "MARKET_SECTORS",
+      resolvedSymbol: leaderSym,
+      resolvedSector: m.sectors[0]?.sector ?? null,
+      followUpSuggestions: leaderSym
+        ? [`Phân tích ${leaderSym}`, "Kèo nào ngon nhất lúc này?"]
+        : ["Kèo nào ngon nhất lúc này?"],
+      text:
+        `🌐 **Bức tranh Dòng tiền Toàn thị trường:**\n` +
+        `Đã siết lọc **${m.passedCount}/${m.totalScanned}** mã sạch đạt chuẩn thanh khoản (loại ${m.rejectedCount} mã rác/vol thấp).\n\n` +
+        `**Top Ngành dẫn dắt dòng tiền 24h:**\n${topSectors.join("\n")}`,
+    };
+  }
+
+  // 5. Hỏi về quy tắc hệ thống (Đòn bẩy, Kill-Switch, Đa khung)
+  if (!explicitSymbol && /(don bay|cong thuc|tai sao|cach tinh|nguyen ly|bo loc)/.test(norm)) {
+    return {
+      intent: "SYSTEM_RULE",
+      resolvedSymbol: ctx.lastDiscussedSymbol,
+      resolvedSector: ctx.lastDiscussedSector ?? null,
+      followUpSuggestions: ["Kèo nào ngon nhất lúc này?", "Kiểm tra các lệnh đang mở"],
+      text:
+        "Dạ, **TradeDNA** vận hành theo 3 nguyên tắc thép anh đã chốt:\n" +
+        "1. **Đa khung Top-Down (1D → 1H → 5M):** Khung `1D` quyết định hướng chính (cấm tuyệt đối vào lệnh ngược pha `1D`), `1H` tính `Entry/SL/TP`, và `5M` là cò súng xác nhận.\n" +
+        "2. **Đòn bẩy an toàn (`orderRisk`):** Tính theo `SL% + ATR_Buffer + 1% MMR`, luôn giữ giá thanh lý cách `SL` tối thiểu `1.5%`.\n" +
+        "3. **Kỷ luật vốn:** Mặc định **2% rủi ro/lệnh**, tối đa **5 vị thế mở**, và tự khóa lệnh mới khi chạm **Kill-Switch** lỗ ngày.",
+    };
+  }
+
+  // 6. Phân tích chuyên sâu 1 mã cụ thể (khi có tên mã hoặc follow-up)
+  if (targetSymbol) {
+    const fc = ctx.forecastItems.find((i) => i.symbol === targetSymbol);
+    const asset = ctx.market?.cleanAssets.find((a) => a.symbol === targetSymbol);
+    const openOrd = ctx.execution?.openOrders.find((o) => o.symbol === targetSymbol);
+    const liveP = ctx.livePrices[targetSymbol]?.p ?? fc?.lastPrice ?? asset?.lastPrice ?? 0;
+
+    if (!fc && !asset) {
+      return {
+        intent: "SYMBOL_NOT_READY",
+        resolvedSymbol: targetSymbol,
+        resolvedSector: null,
+        followUpSuggestions: ["Kèo nào ngon nhất lúc này?", "Ngành nào đang hút tiền mạnh?"],
+        text: `Mã **${targetSymbol}** hiện chưa nằm trong danh sách Top 40 mã sạch hoặc đã bị bộ lọc siết loại do thanh khoản thấp. Anh có thể kiểm tra lại ở tab **Xếp hạng Ngành** ạ.`,
+      };
+    }
+
+    if (!fc && asset) {
+      return {
+        intent: "SYMBOL_BASIC",
+        resolvedSymbol: targetSymbol,
+        resolvedSector: asset.sector,
+        followUpSuggestions: ["Kèo nào ngon nhất lúc này?", "Ngành nào đang hút tiền mạnh?"],
+        text:
+          `📌 **${targetSymbol}** (${asset.sector}):\n` +
+          `• Giá hiện tại: \`${liveP}\` (${asset.priceChangePercent >= 0 ? "+" : ""}${asset.priceChangePercent.toFixed(2)}% | RS vs BTC: ${asset.rsVsBtc24h >= 0 ? "+" : ""}${asset.rsVsBtc24h}%)\n` +
+          `• Vol 24h: **${formatUsd(asset.quoteVolume24h)}** | Funding: ${asset.fundingRatePct !== null ? `${asset.fundingRatePct}%` : "—"}\n` +
+          `• Mã này nằm ngoài Top 40 dự phóng đa khung nên chưa chạy ChronoFractal chi tiết ạ.`,
+      };
+    }
+
+    const verdict = evaluateLocalAiMatrix({
+      symbol: targetSymbol,
+      lastPrice: liveP,
+      direction: fc!.direction,
+      triggerState: fc!.triggerState,
+      score: fc!.score,
+      entryDriftPct: fc!.entryDriftPct,
+      riskRewardRatio: fc!.riskRewardRatio,
+      effectiveRR: fc!.effectiveRRAtCurrentPrice,
+      tf1d: fc!.tf1d,
+      tf1h: fc!.tf1h,
+      tf5m: fc!.tf5m,
+      fundingRatePct: fc!.fundingRatePct,
+      takerBuyPct1h: fc!.takerBuyPct1h,
+      rsVsBtc24h: fc!.rsVsBtc24h,
+      activeOrder: openOrd
+        ? {
+            side: openOrd.side,
+            status: openOrd.status === "PENDING" ? "PENDING" : "ACTIVE",
+            entryPrice: openOrd.entryPrice,
+            slPrice: openOrd.slPrice,
+            tpPrice: openOrd.tpPrice,
+            pnl: openOrd.pnl,
+          }
+        : null,
+    });
+
+    const tfLine = `1D: **${fc!.tf1d.bias} (${fc!.tf1d.probability}%)** • 1H: **${fc!.tf1h.bias} (${fc!.tf1h.probability}%)** • 5M: **${fc!.tf5m ? `${fc!.tf5m.bias} (${fc!.tf5m.probability}%)` : "Đang nạp"}**`;
+    const planLine = `Entry: \`${fc!.suggestedEntry}\` | SL: \`${fc!.stopLoss}\` (${fc!.slDistancePct ?? "—"}%) | TP1: \`${fc!.takeProfit1}\` → TP3: \`${fc!.takeProfit3}\` | R:R **1:${fc!.riskRewardRatio}** (${fc!.optimalLeverage}x)`;
+
+    return {
+      intent: "SYMBOL_DEEP_ANALYSIS",
+      resolvedSymbol: targetSymbol,
+      resolvedSector: fc!.sector,
+      followUpSuggestions: [
+        "Giải thích sâu dòng tiền & bẫy?",
+        "Cách chốt lời & dời SL?",
+        "Kiểm tra các lệnh đang mở",
+      ],
+      text:
+        `🔍 **Phân tích ${targetSymbol}** [${fc!.tier} • ${fc!.score}/100] — Giá live: \`${liveP}\`\n` +
+        `• **Đa khung:** ${tfLine}\n` +
+        `• **Kế hoạch:** ${planLine}\n` +
+        `• **Nhận định:** ${verdict.headline}\n` +
+        `• **Hành động đề xuất:** ${verdict.actionPlan}`,
+    };
+  }
+
+  // 7. Fallback gợi mở thông minh
+  return {
+    intent: "FALLBACK",
+    resolvedSymbol: ctx.lastDiscussedSymbol,
+    resolvedSector: ctx.lastDiscussedSector ?? null,
+    followUpSuggestions: [
+      "Kèo nào ngon nhất lúc này?",
+      "Kiểm tra các lệnh đang mở",
+      "Ngành nào đang hút tiền mạnh?",
+    ],
+    text:
+      "Em chưa bắt đúng ý câu hỏi này của anh, nhưng em có thể trả lời ngay từ dữ liệu live nếu anh hỏi theo hướng:\n" +
+      "• *\"Kèo nào ngon nhất lúc này?\"*\n" +
+      "• *\"Kiểm tra các lệnh đang mở\"*\n" +
+      "• *\"Phân tích giúp em BTCUSDT\"* (hoặc bất kỳ mã nào)\n" +
+      "• *\"Ngành nào đang hút tiền mạnh?\"*",
+  };
+}

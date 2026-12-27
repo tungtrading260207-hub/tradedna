@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+dist-electron/
+
+# Local SQLite & Encrypted Vault (Tuyệt đối không đẩy lên GitHub)
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.enc
+.env
+.env.*
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db

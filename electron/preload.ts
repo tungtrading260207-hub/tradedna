@@ -1,0 +1,71 @@
+import { contextBridge, ipcRenderer } from "electron";
+
+export interface DesktopApiBridge {
+  getEngineStatus: () => Promise<unknown>;
+  getMarketSnapshot: () => Promise<unknown>;
+  getForecastSnapshot: () => Promise<unknown>;
+  getSymbolCharts: (symbol: string) => Promise<unknown>;
+  getExecutionSnapshot: () => Promise<unknown>;
+  placeOrder: (payload: Record<string, unknown>) => Promise<unknown>;
+  closeOrder: (clientOrderId: string, reason?: string) => Promise<unknown>;
+  resetPaperBalance: (balance?: number) => Promise<unknown>;
+  controlEngine: (action: "START" | "PAUSE") => Promise<unknown>;
+  getConfig: () => Promise<unknown>;
+  saveConfig: (partial: Record<string, unknown>) => Promise<unknown>;
+  getDbStats: () => Promise<unknown>;
+  getRecentLogs: (limit?: number) => Promise<unknown>;
+  getVaultStatus: () => Promise<unknown>;
+  saveVaultCredentials: (input: { apiKey: string; apiSecret: string; testnet?: boolean }) => Promise<unknown>;
+  clearVaultCredentials: () => Promise<unknown>;
+  onEngineStatus: (callback: (status: unknown) => void) => () => void;
+  onMarketSnapshot: (callback: (snap: unknown) => void) => () => void;
+  onForecastSnapshot: (callback: (forecast: unknown) => void) => () => void;
+  onExecutionSnapshot: (callback: (exec: unknown) => void) => () => void;
+  onLivePrices: (callback: (data: unknown) => void) => () => void;
+}
+
+const api: DesktopApiBridge = {
+  getEngineStatus: () => ipcRenderer.invoke("engine:status"),
+  getMarketSnapshot: () => ipcRenderer.invoke("market:snapshot"),
+  getForecastSnapshot: () => ipcRenderer.invoke("forecast:snapshot"),
+  getSymbolCharts: (symbol) => ipcRenderer.invoke("forecast:charts", symbol),
+  getExecutionSnapshot: () => ipcRenderer.invoke("execution:snapshot"),
+  placeOrder: (payload) => ipcRenderer.invoke("execution:place", payload),
+  closeOrder: (clientOrderId, reason) => ipcRenderer.invoke("execution:close", clientOrderId, reason),
+  resetPaperBalance: (balance = 10_000) => ipcRenderer.invoke("execution:reset-paper", balance),
+  controlEngine: (action) => ipcRenderer.invoke("engine:control", action),
+  getConfig: () => ipcRenderer.invoke("config:get"),
+  saveConfig: (partial) => ipcRenderer.invoke("config:set", partial),
+  getDbStats: () => ipcRenderer.invoke("db:stats"),
+  getRecentLogs: (limit = 30) => ipcRenderer.invoke("db:logs", limit),
+  getVaultStatus: () => ipcRenderer.invoke("vault:status"),
+  saveVaultCredentials: (input) => ipcRenderer.invoke("vault:save", input),
+  clearVaultCredentials: () => ipcRenderer.invoke("vault:clear"),
+  onEngineStatus: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload);
+    ipcRenderer.on("engine:status-push", listener);
+    return () => ipcRenderer.removeListener("engine:status-push", listener);
+  },
+  onMarketSnapshot: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload);
+    ipcRenderer.on("market:snapshot-push", listener);
+    return () => ipcRenderer.removeListener("market:snapshot-push", listener);
+  },
+  onForecastSnapshot: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload);
+    ipcRenderer.on("forecast:snapshot-push", listener);
+    return () => ipcRenderer.removeListener("forecast:snapshot-push", listener);
+  },
+  onExecutionSnapshot: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload);
+    ipcRenderer.on("execution:snapshot-push", listener);
+    return () => ipcRenderer.removeListener("execution:snapshot-push", listener);
+  },
+  onLivePrices: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload);
+    ipcRenderer.on("live:prices-push", listener);
+    return () => ipcRenderer.removeListener("live:prices-push", listener);
+  },
+};
+
+contextBridge.exposeInMainWorld("desktopApi", api);

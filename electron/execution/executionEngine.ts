@@ -1,0 +1,662 @@
+import type { CircuitBreaker } from "../core/circuitBreaker";
+import type { ForecastRankingItem, ForecastSnapshot } from "../forecast/multiTimeframeEngine";
+import type { SymbolExchangeSpec } from "../market/binanceFapi";
+import type { LocalDatabase, OrderRecord, RiskAndEngineConfig } from "../storage/sqlite";
+import { BinanceTradeClient, type BinanceTradeCredentials } from "./binanceTradeClient";
+
+export interface ExecutionSnapshot {
+  mode: "PAPER" | "LIVE";
+  autoTradeEnabled: boolean;
+  availableBalanceUsdt: number;
+  unrealizedPnlUsd: number;
+  unrealizedPnlVnd: number;
+  usdtVndRate: number;
+  dailyRealizedPnlUsd: number;
+  dailyDrawdownPct: number;
+  killSwitchActive: boolean;
+  activeCount: number;
+  pendingCount: number;
+  maxOpenPositions: number;
+  winRatePct: number;
+  totalClosedTrades: number;
+  openOrders: OrderRecord[];
+  closedOrders: OrderRecord[];
+}
+
+export interface PlaceOrderInput {
+  symbol: string;
+  side: "LONG" | "SHORT";
+  entryPrice: number;
+  slPrice: number;
+  tpPrice: number;
+  leverage: number;
+  orderType: "MARKET" | "LIMIT";
+  reason?: string;
+}
+
+/**
+ * Động cơ Thực thi Lệnh & Lá chắn Rủi ro:
+ * - Chế độ kép: PAPER / LIVE và Bán tự động (1-Click) / Tự động hoàn toàn (Full-Auto)
+ * - Quản trị vốn: 2% rủi ro/lệnh, tối đa 5 vị thế mở, Kill-Switch lỗ ngày
+ * - Quản trị vị thế động: Tự hủy lệnh chờ nếu dự phóng đổi; thoát chủ động nếu đảo chiều 3 chu kỳ liên tiếp
+ */
+export class ExecutionEngine {
+  private readonly db: LocalDatabase;
+  private readonly tradeClient: BinanceTradeClient;
+  private credentials: BinanceTradeCredentials | null = null;
+  private liveBalanceCache = 0;
+  private usdtVndRate = 25_500;
+  private symbolSpecs = new Map<string, SymbolExchangeSpec>();
+  private readonly livePnlCache = new Map<string, number>();
+
+  // Bộ đệm đếm số chu kỳ liên tiếp dự phóng đảo chiều cho từng vị thế đang mở
+  private readonly flipCounter = new Map<string, number>();
+
+  constructor(db: LocalDatabase, tradeBreaker: CircuitBreaker, customTradeClient?: BinanceTradeClient) {
+    this.db = db;
+    this.tradeClient = customTradeClient ?? new BinanceTradeClient(tradeBreaker);
+  }
+
+  setUsdtVndRate(rate: number): void {
+    if (Number.isFinite(rate) && rate > 20_000) {
+      this.usdtVndRate = Math.round(rate);
+    }
+  }
+
+  setCredentials(creds: BinanceTradeCredentials | null): void {
+    this.credentials = creds;
+  }
+
+  setSymbolSpecs(specs: Map<string, SymbolExchangeSpec>): void {
+    this.symbolSpecs = specs;
+  }
+
+  async refreshLiveBalanceIfNeeded(config: RiskAndEngineConfig): Promise<void> {
+    if (config.executionMode === "LIVE" && this.credentials) {
+      try {
+        this.liveBalanceCache = await this.tradeClient.fetchUsdtAvailableBalance(this.credentials);
+      } catch (err) {
+        this.db.appendLog(
+          "WARN",
+          "execution",
+          `Không lấy được số dư Binance LIVE: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    }
+  }
+
+  /**
+   * Đối soát 2 chiều tuyệt đối với sàn Binance Futures (LIVE):
+   * 1. Đồng bộ lệnh PENDING -> ACTIVE nếu sàn đã khớp Limit, hoặc CANCELLED nếu bị hủy ngoài sàn.
+   * 2. Đồng bộ unRealizedProfit, entryPrice, liqPrice thực tế từ sàn cho lệnh ACTIVE.
+   * 3. Nếu vị thế trên sàn đã đóng (chạm SL/TP hoặc đóng tay trên điện thoại), hủy lệnh chờ thừa, lấy Net Income thực tế và đóng trong SQLite.
+   * 4. Tự động nhập (Adopt) vị thế mở ngoài App vào để quản lý và tính đúng trần số lệnh.
+   */
+  async reconcileLiveState(config: RiskAndEngineConfig): Promise<ExecutionSnapshot | null> {
+    if (config.executionMode !== "LIVE" || !this.credentials) return null;
+    const creds = this.credentials;
+
+    try {
+      const [positions, openOrdersOnExchange, balance] = await Promise.all([
+        this.tradeClient.fetchOpenPositionsRisk(creds),
+        this.tradeClient.fetchOpenOrders(creds),
+        this.tradeClient.fetchUsdtAvailableBalance(creds),
+      ]);
+      this.liveBalanceCache = balance;
+
+      const posMap = new Map(positions.map((p) => [p.symbol, p]));
+      const exOrderByClient = new Set(openOrdersOnExchange.map((o) => o.clientOrderId));
+      const exOrderSymbols = new Set(openOrdersOnExchange.map((o) => o.symbol));
+
+      const dbOpenOrders = this.db
+        .getOrders(100)
+        .filter((o) => o.mode === "LIVE" && (o.status === "ACTIVE" || o.status === "PENDING"));
+      const dbSymbols = new Set(dbOpenOrders.map((o) => o.symbol));
+      const now = Date.now();
+
+      for (const ord of dbOpenOrders) {
+        const exPos = posMap.get(ord.symbol);
+
+        if (ord.status === "PENDING") {
+          if (exPos && Math.abs(exPos.positionAmt) > 0) {
+            ord.status = "ACTIVE";
+            ord.entryPrice = exPos.entryPrice > 0 ? exPos.entryPrice : ord.entryPrice;
+            ord.qty = Math.abs(exPos.positionAmt);
+            ord.updatedAt = now;
+            const pnl = Math.round(exPos.unRealizedProfit * 100) / 100;
+            this.livePnlCache.set(ord.clientOrderId, pnl);
+            ord.pnl = pnl;
+            this.db.upsertOrder(ord);
+            this.db.appendLog("INFO", "reconcile", `[LIVE] Sàn đã khớp lệnh Limit ${ord.symbol} @ ${ord.entryPrice}.`);
+          } else if (!exOrderByClient.has(ord.clientOrderId) && !exOrderSymbols.has(ord.symbol)) {
+            ord.status = "CANCELLED";
+            ord.updatedAt = now;
+            ord.metaJson = JSON.stringify({
+              ...safeParseJson(ord.metaJson),
+              closeReason: "CANCELLED_ON_EXCHANGE",
+            });
+            this.db.upsertOrder(ord);
+            this.db.appendLog("INFO", "reconcile", `[LIVE] Lệnh chờ ${ord.symbol} đã bị hủy trên sàn.`);
+          }
+          continue;
+        }
+
+        // Trạng thái ACTIVE trong SQLite
+        if (exPos && Math.abs(exPos.positionAmt) > 0) {
+          const pnl = Math.round(exPos.unRealizedProfit * 100) / 100;
+          this.livePnlCache.set(ord.clientOrderId, pnl);
+          ord.pnl = pnl;
+          if (exPos.entryPrice > 0) ord.entryPrice = exPos.entryPrice;
+          ord.qty = Math.abs(exPos.positionAmt);
+          if (exPos.liquidationPrice > 0) {
+            ord.metaJson = JSON.stringify({
+              ...safeParseJson(ord.metaJson),
+              liqPrice: exPos.liquidationPrice,
+            });
+          }
+          ord.updatedAt = now;
+          this.db.upsertOrder(ord);
+        } else {
+          // Vị thế đã đóng trên sàn (chạm SL/TP hoặc đóng tay trên điện thoại)
+          try {
+            await this.tradeClient.cancelAllOpenOrders(creds, ord.symbol);
+          } catch {
+            // Bỏ qua nếu không còn lệnh mở
+          }
+          const realized = await this.tradeClient.fetchRecentNetIncome(creds, ord.symbol, ord.createdAt - 5000);
+          ord.status = "CLOSED";
+          ord.pnl = realized !== null ? realized : ord.pnl;
+          ord.updatedAt = now;
+          ord.metaJson = JSON.stringify({
+            ...safeParseJson(ord.metaJson),
+            closeReason: "EXCHANGE_SL_TP_OR_MANUAL",
+          });
+          this.db.upsertOrder(ord);
+          this.livePnlCache.delete(ord.clientOrderId);
+          this.flipCounter.delete(ord.clientOrderId);
+          this.db.appendLog(
+            ord.pnl >= 0 ? "INFO" : "WARN",
+            "reconcile",
+            `[LIVE] Đồng bộ vị thế ${ord.symbol} đã đóng trên sàn | Net PnL: ${ord.pnl >= 0 ? "+" : ""}$${ord.pnl}`
+          );
+        }
+      }
+
+      // Nhập các vị thế mở trực tiếp trên Binance chưa có trong SQLite
+      for (const pos of positions) {
+        if (dbSymbols.has(pos.symbol)) continue;
+        const side: "LONG" | "SHORT" = pos.positionAmt > 0 ? "LONG" : "SHORT";
+        const pnl = Math.round(pos.unRealizedProfit * 100) / 100;
+        const adoptedId = `TDNA_EX_${pos.symbol}_${now}`;
+        const adopted: OrderRecord = {
+          clientOrderId: adoptedId,
+          exchangeOrderId: null,
+          symbol: pos.symbol,
+          side,
+          mode: "LIVE",
+          status: "ACTIVE",
+          entryPrice: pos.entryPrice,
+          slPrice: 0,
+          tpPrice: 0,
+          qty: Math.abs(pos.positionAmt),
+          leverage: pos.leverage,
+          riskPct: config.riskPct,
+          pnl,
+          createdAt: now,
+          updatedAt: now,
+          metaJson: JSON.stringify({
+            reason: "Nhập tự động từ vị thế đang mở trên Binance",
+            liqPrice: pos.liquidationPrice,
+          }),
+        };
+        this.livePnlCache.set(adoptedId, pnl);
+        this.db.upsertOrder(adopted);
+        this.db.appendLog("INFO", "reconcile", `[LIVE] Đã đồng bộ vị thế có sẵn trên sàn: ${side} ${pos.symbol}.`);
+      }
+
+      return this.getSnapshot(config);
+    } catch (err) {
+      this.db.appendLog(
+        "WARN",
+        "reconcile",
+        `Lỗi đối soát Binance LIVE: ${err instanceof Error ? err.message : String(err)}`
+      );
+      return null;
+    }
+  }
+
+  private getStartOfDayMs(): number {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  }
+
+  private getAvailableBalance(config: RiskAndEngineConfig): number {
+    return config.executionMode === "LIVE" ? this.liveBalanceCache : this.db.getPaperBalance();
+  }
+
+  getSnapshot(config: RiskAndEngineConfig): ExecutionSnapshot {
+    const allOrders = this.db.getOrders(150);
+    const modeOrders = allOrders.filter((o) => o.mode === config.executionMode);
+    const openOrders = modeOrders
+      .filter((o) => o.status === "ACTIVE" || o.status === "PENDING")
+      .map((o) => {
+        const cachedPnl = this.livePnlCache.get(o.clientOrderId);
+        return cachedPnl !== undefined && o.status === "ACTIVE" ? { ...o, pnl: cachedPnl } : o;
+      })
+      // Cố định thứ tự theo thời gian mở lệnh (mở trước đứng trên, mở sau đứng dưới)
+      .sort((a, b) => a.createdAt - b.createdAt);
+    const closedOrders = modeOrders.filter((o) => o.status === "CLOSED" || o.status === "CANCELLED");
+
+    const balance = this.getAvailableBalance(config);
+    const unrealizedPnlUsd = Math.round(
+      openOrders
+        .filter((o) => o.status === "ACTIVE")
+        .reduce((sum, o) => sum + o.pnl, 0) * 100
+    ) / 100;
+    const unrealizedPnlVnd = Math.round(unrealizedPnlUsd * this.usdtVndRate);
+    const dailyPnl = this.db.getDailyRealizedPnl(this.getStartOfDayMs(), config.executionMode);
+    const baseCapital = Math.max(100, balance - Math.min(0, dailyPnl));
+    const dailyDrawdownPct = dailyPnl < 0 ? Math.round((Math.abs(dailyPnl) / baseCapital) * 10000) / 100 : 0;
+    const killSwitchActive = dailyDrawdownPct >= config.dailyMaxDrawdownPct;
+
+    const settled = closedOrders.filter((o) => o.status === "CLOSED");
+    const wins = settled.filter((o) => o.pnl > 0).length;
+    const winRatePct = settled.length > 0 ? Math.round((wins / settled.length) * 1000) / 10 : 0;
+
+    return {
+      mode: config.executionMode,
+      autoTradeEnabled: config.autoTradeEnabled,
+      availableBalanceUsdt: Math.round(balance * 100) / 100,
+      unrealizedPnlUsd,
+      unrealizedPnlVnd,
+      usdtVndRate: this.usdtVndRate,
+      dailyRealizedPnlUsd: Math.round(dailyPnl * 100) / 100,
+      dailyDrawdownPct,
+      killSwitchActive,
+      activeCount: openOrders.filter((o) => o.status === "ACTIVE").length,
+      pendingCount: openOrders.filter((o) => o.status === "PENDING").length,
+      maxOpenPositions: config.maxOpenPositions,
+      winRatePct,
+      totalClosedTrades: settled.length,
+      openOrders,
+      closedOrders: closedOrders.slice(0, 50),
+    };
+  }
+
+  async placeOrder(input: PlaceOrderInput, config: RiskAndEngineConfig): Promise<OrderRecord> {
+    const snap = this.getSnapshot(config);
+
+    // 1. Lá chắn Kill-Switch lỗ ngày
+    if (snap.killSwitchActive) {
+      throw new Error(
+        `Kill-Switch đã kích hoạt (Lỗ ngày ${snap.dailyDrawdownPct}% >= ${config.dailyMaxDrawdownPct}%). Cấm mở lệnh mới!`
+      );
+    }
+
+    // 2. Lá chắn số vị thế tối đa
+    if (snap.openOrders.length >= config.maxOpenPositions) {
+      throw new Error(`Đã đạt giới hạn ${config.maxOpenPositions} lệnh mở/chờ đồng thời.`);
+    }
+
+    // 3. Chống trùng mã
+    if (snap.openOrders.some((o) => o.symbol === input.symbol)) {
+      throw new Error(`Mã ${input.symbol} hiện đã có vị thế hoặc lệnh chờ đang hoạt động.`);
+    }
+
+    // 4. Tính khối lượng theo % Rủi ro & kiểm tra ký quỹ
+    const balance = snap.availableBalanceUsdt;
+    if (balance <= 10) {
+      throw new Error("Số dư USDT khả dụng quá thấp để mở vị thế.");
+    }
+
+    const riskUsd = balance * (config.riskPct / 100);
+    const slDist = Math.abs(input.entryPrice - input.slPrice);
+    if (slDist <= 0 || input.entryPrice <= 0) {
+      throw new Error("Entry và Stop Loss không hợp lệ.");
+    }
+
+    const lev = Math.max(1, Math.min(20, Math.round(input.leverage)));
+    const spec = this.symbolSpecs.get(input.symbol);
+    let qty = riskUsd / slDist;
+    // Giới hạn ký quỹ tối đa 90% số dư khả dụng cho 1 lệnh
+    const maxNotional = balance * 0.9 * lev;
+    if (qty * input.entryPrice > maxNotional) {
+      qty = maxNotional / input.entryPrice;
+    }
+    qty = spec ? quantizeByStep(qty, spec.stepSize, spec.minQty) : quantizeQty(qty, input.entryPrice);
+    if (qty <= 0) {
+      throw new Error("Khối lượng tính toán nhỏ hơn mức tối thiểu (minQty) của sàn.");
+    }
+
+    const entryPriceNorm = spec ? quantizeByStep(input.entryPrice, spec.tickSize, 0) : input.entryPrice;
+    const slPriceNorm = spec ? quantizeByStep(input.slPrice, spec.tickSize, 0) : input.slPrice;
+    const tpPriceNorm = spec ? quantizeByStep(input.tpPrice, spec.tickSize, 0) : input.tpPrice;
+
+    // Kiểm tra logic SL/TP hợp lệ so với giá vào lệnh thực tế ngay lúc bấm
+    if (input.side === "LONG" && (slPriceNorm >= entryPriceNorm || tpPriceNorm <= entryPriceNorm)) {
+      throw new Error(
+        `Giá hiện tại (${entryPriceNorm}) đã vượt ngoài vùng SL (${slPriceNorm}) / TP (${tpPriceNorm}). Từ chối vào lệnh để bảo vệ vốn.`
+      );
+    }
+    if (input.side === "SHORT" && (slPriceNorm <= entryPriceNorm || tpPriceNorm >= entryPriceNorm)) {
+      throw new Error(
+        `Giá hiện tại (${entryPriceNorm}) đã vượt ngoài vùng SL (${slPriceNorm}) / TP (${tpPriceNorm}). Từ chối vào lệnh để bảo vệ vốn.`
+      );
+    }
+
+    const now = Date.now();
+    const clientOrderId = `TDNA_${input.symbol}_${now}`;
+    let exchangeOrderId: string | null = null;
+    let actualEntryPrice = entryPriceNorm;
+    let actualQty = qty;
+
+    if (config.executionMode === "LIVE") {
+      if (!this.credentials) {
+        throw new Error("Chế độ LIVE yêu cầu nạp API Key trong Két sắt API trước.");
+      }
+      await this.tradeClient.ensureIsolatedAndLeverage(this.credentials, input.symbol, lev);
+      const res = await this.tradeClient.placeOrderWithSlTp(this.credentials, {
+        clientOrderId,
+        symbol: input.symbol,
+        side: input.side,
+        orderType: input.orderType,
+        qty,
+        entryPrice: entryPriceNorm,
+        slPrice: slPriceNorm,
+        tpPrice: tpPriceNorm,
+      });
+      exchangeOrderId = res.exchangeOrderId;
+      actualEntryPrice = res.filledPrice;
+      actualQty = res.filledQty;
+    }
+
+    const mmr = 0.005; // 0.5% Maintenance Margin Rate chuẩn Binance USDT-M Tier 1
+    const liqPriceRaw =
+      input.side === "LONG"
+        ? actualEntryPrice * (1 - 1 / lev + mmr)
+        : actualEntryPrice * (1 + 1 / lev - mmr);
+    const liqPrice = spec ? quantizeByStep(liqPriceRaw, spec.tickSize, 0) : liqPriceRaw;
+    const entryFeeRate = input.orderType === "MARKET" ? 0.0005 : 0.0002;
+    const entryFeeUsd = Math.round(actualEntryPrice * actualQty * entryFeeRate * 1000) / 1000;
+
+    const order: OrderRecord = {
+      clientOrderId,
+      exchangeOrderId,
+      symbol: input.symbol,
+      side: input.side,
+      mode: config.executionMode,
+      status: input.orderType === "MARKET" ? "ACTIVE" : "PENDING",
+      entryPrice: actualEntryPrice,
+      slPrice: slPriceNorm,
+      tpPrice: tpPriceNorm,
+      qty: actualQty,
+      leverage: lev,
+      riskPct: config.riskPct,
+      pnl: 0,
+      createdAt: now,
+      updatedAt: now,
+      metaJson: JSON.stringify({
+        orderType: input.orderType,
+        reason: input.reason ?? "Thủ công 1-Click",
+        liqPrice,
+        entryFeeUsd,
+        entryFeeRate,
+      }),
+    };
+
+    this.db.upsertOrder(order);
+    this.db.appendLog(
+      "INFO",
+      "execution",
+      `[${order.mode}] Mở lệnh ${order.side} ${order.symbol} (${input.orderType}) Qty=${order.qty} @ ${order.entryPrice} | SL=${order.slPrice} | TP=${order.tpPrice} (${lev}x)`
+    );
+    return order;
+  }
+
+  async closeOrCancelOrder(
+    clientOrderId: string,
+    closePrice: number,
+    reason: string,
+    config: RiskAndEngineConfig
+  ): Promise<void> {
+    const order = this.db.getOrders(200).find((o) => o.clientOrderId === clientOrderId);
+    if (!order || order.status === "CLOSED" || order.status === "CANCELLED") return;
+
+    const now = Date.now();
+    if (order.status === "PENDING") {
+      if (order.mode === "LIVE" && this.credentials) {
+        await this.tradeClient.cancelOrder(this.credentials, order.symbol, order.clientOrderId);
+      }
+      order.status = "CANCELLED";
+      order.pnl = 0;
+      order.updatedAt = now;
+      order.metaJson = JSON.stringify({ ...safeParseJson(order.metaJson), closeReason: reason });
+      this.db.upsertOrder(order);
+      this.db.appendLog("INFO", "execution", `[${order.mode}] Đã hủy lệnh chờ ${order.symbol}: ${reason}`);
+      return;
+    }
+
+    // Đóng vị thế ACTIVE
+    let exchangeRealized: number | null = null;
+    if (order.mode === "LIVE" && this.credentials) {
+      await this.tradeClient.closePositionMarket(this.credentials, order.symbol, order.side, order.qty);
+      // Hủy sạch toàn bộ lệnh SL/TP chờ còn sót của mã này trên Binance
+      try {
+        await this.tradeClient.cancelAllOpenOrders(this.credentials, order.symbol);
+      } catch {
+        // Bỏ qua nếu không còn lệnh chờ
+      }
+      await new Promise((r) => setTimeout(r, 250));
+      exchangeRealized = await this.tradeClient.fetchRecentNetIncome(
+        this.credentials,
+        order.symbol,
+        order.createdAt - 5000
+      );
+    }
+
+    const exitPrice = closePrice > 0 ? closePrice : order.entryPrice;
+    const meta = safeParseJson(order.metaJson);
+    const entryFeeRate = typeof meta.entryFeeRate === "number" ? meta.entryFeeRate : 0.0005;
+    const exitFeeRate = reason === "TAKE_PROFIT" ? 0.0002 : 0.0005;
+    const rawPnl =
+      order.side === "LONG"
+        ? (exitPrice - order.entryPrice) * order.qty
+        : (order.entryPrice - exitPrice) * order.qty;
+    const totalFee = order.entryPrice * order.qty * entryFeeRate + exitPrice * order.qty * exitFeeRate;
+    const netPnl = exchangeRealized !== null ? exchangeRealized : Math.round((rawPnl - totalFee) * 100) / 100;
+
+    order.status = "CLOSED";
+    order.pnl = netPnl;
+    order.updatedAt = now;
+    order.metaJson = JSON.stringify({
+      ...safeParseJson(order.metaJson),
+      exitPrice,
+      closeReason: reason,
+    });
+    this.db.upsertOrder(order);
+    this.flipCounter.delete(order.clientOrderId);
+    this.livePnlCache.delete(order.clientOrderId);
+
+    if (order.mode === "PAPER") {
+      const curBal = this.db.getPaperBalance();
+      this.db.setPaperBalance(curBal + netPnl);
+    }
+
+    this.db.appendLog(
+      netPnl >= 0 ? "INFO" : "WARN",
+      "execution",
+      `[${order.mode}] Đóng ${order.side} ${order.symbol} @ ${exitPrice} | PnL: ${netPnl >= 0 ? "+" : ""}${netPnl}$ (${reason})`
+    );
+  }
+
+  /**
+   * Chạy mỗi chu kỳ 1 phút:
+   * 1. Cập nhật PnL & khớp/đóng lệnh PAPER theo giá thị trường
+   * 2. Bảo vệ vị thế khi dự phóng thay đổi (Dynamic Re-Forecasting Guard)
+   * 3. Tự động vào lệnh (Full-Auto) nếu bật config.autoTradeEnabled
+   */
+  async processCycle(params: {
+    priceMap: Map<string, number>;
+    forecast: ForecastSnapshot | null;
+    config: RiskAndEngineConfig;
+    persistActivePnl?: boolean;
+  }): Promise<ExecutionSnapshot> {
+    const { priceMap, forecast, config, persistActivePnl = true } = params;
+    const openOrders = this.db
+      .getOrders(100)
+      .filter((o) => o.mode === config.executionMode && (o.status === "ACTIVE" || o.status === "PENDING"));
+
+    const forecastMap = new Map<string, ForecastRankingItem>();
+    for (const item of forecast?.items ?? []) {
+      forecastMap.set(item.symbol, item);
+    }
+
+    // 1. Cập nhật lệnh đang mở / chờ
+    for (const order of openOrders) {
+      const curPrice = priceMap.get(order.symbol);
+      if (!curPrice || curPrice <= 0) continue;
+      const fc = forecastMap.get(order.symbol);
+
+      if (order.status === "PENDING") {
+        // Kiểm tra khớp Limit giả lập ở chế độ PAPER
+        const limitHit =
+          order.side === "LONG" ? curPrice <= order.entryPrice : curPrice >= order.entryPrice;
+        if (order.mode === "PAPER" && limitHit) {
+          order.status = "ACTIVE";
+          order.updatedAt = Date.now();
+          this.db.upsertOrder(order);
+          this.db.appendLog("INFO", "execution", `[PAPER] Khớp lệnh Limit ${order.side} ${order.symbol} @ ${order.entryPrice}`);
+          continue;
+        }
+
+        // Hủy lệnh chờ nếu dự phóng đảo chiều hoặc trôi Entry
+        if (
+          fc &&
+          (fc.direction !== order.side ||
+            fc.triggerState === "CHASE_BLOCKED" ||
+            (fc.tf1d.bias !== "NEUTRAL" && fc.tf1d.bias !== order.side))
+        ) {
+          await this.closeOrCancelOrder(
+            order.clientOrderId,
+            curPrice,
+            "Dự phóng thay đổi / Hết điểm tối ưu",
+            config
+          );
+        }
+        continue;
+      }
+
+      // Vị thế ACTIVE: tính Unrealized PnL khớp 100% công thức Mark Price của Binance Futures
+      // (Phí mở/đóng được tách riêng và chỉ quyết toán vào Realized PnL khi đóng lệnh, tránh âm giả ngay giây 0)
+      const unrealizedGross =
+        order.side === "LONG"
+          ? (curPrice - order.entryPrice) * order.qty
+          : (order.entryPrice - curPrice) * order.qty;
+      const roundedPnl = Math.round(unrealizedGross * 100) / 100;
+      this.livePnlCache.set(order.clientOrderId, roundedPnl);
+      if (persistActivePnl) {
+        order.pnl = roundedPnl;
+        order.updatedAt = Date.now();
+        this.db.upsertOrder(order);
+      }
+
+      // Chạm SL hoặc TP ở chế độ PAPER
+      if (order.mode === "PAPER") {
+        const hitSl = order.side === "LONG" ? curPrice <= order.slPrice : curPrice >= order.slPrice;
+        const hitTp = order.side === "LONG" ? curPrice >= order.tpPrice : curPrice <= order.tpPrice;
+        if (hitSl) {
+          await this.closeOrCancelOrder(order.clientOrderId, order.slPrice, "STOP_LOSS", config);
+          continue;
+        }
+        if (hitTp) {
+          await this.closeOrCancelOrder(order.clientOrderId, order.tpPrice, "TAKE_PROFIT", config);
+          continue;
+        }
+      }
+
+      // Bảo vệ đảo chiều dự phóng (Confirmation Buffer 3 chu kỳ liên tiếp)
+      if (fc) {
+        const isOpposite1H = fc.direction !== "NEUTRAL" && fc.direction !== order.side && fc.tf1h.probability >= 62;
+        const isOpposite5M = fc.tf5m !== null && fc.tf5m.bias !== "NEUTRAL" && fc.tf5m.bias !== order.side;
+        if (isOpposite1H && isOpposite5M) {
+          const count = (this.flipCounter.get(order.clientOrderId) ?? 0) + 1;
+          this.flipCounter.set(order.clientOrderId, count);
+          if (count >= 3) {
+            await this.closeOrCancelOrder(
+              order.clientOrderId,
+              curPrice,
+              "FORECAST_FLIP_EXIT (Đảo chiều 1H+5M 3 chu kỳ)",
+              config
+            );
+          }
+        } else {
+          this.flipCounter.set(order.clientOrderId, 0);
+        }
+      }
+    }
+
+    // 2. Chế độ Tự động hoàn toàn (Full-Auto) — luôn dùng giá live tức thời tại giây khớp lệnh
+    if (config.autoTradeEnabled && forecast) {
+      for (const item of forecast.items) {
+        if (item.triggerState !== "GOLDEN_TRIGGER") continue;
+        if (item.tier !== "S-TIER" && item.tier !== "A-TIER") continue;
+        if (item.direction === "NEUTRAL") continue;
+
+        const livePrice = priceMap.get(item.symbol) ?? item.lastPrice;
+        const liveDriftPct =
+          item.suggestedEntry > 0
+            ? (Math.abs(livePrice - item.suggestedEntry) / item.suggestedEntry) * 100
+            : 0;
+        if (liveDriftPct > config.maxEntryDriftPct) {
+          continue;
+        }
+
+        try {
+          await this.placeOrder(
+            {
+              symbol: item.symbol,
+              side: item.direction,
+              entryPrice: livePrice,
+              slPrice: item.stopLoss,
+              tpPrice: item.takeProfit3,
+              leverage: item.optimalLeverage,
+              orderType: "MARKET",
+              reason: `Full-Auto (${item.tier} ${item.score}đ)`,
+            },
+            config
+          );
+        } catch {
+          // Dừng im lặng nếu chạm giới hạn lệnh mở hoặc trùng mã
+          break;
+        }
+      }
+    }
+
+    return this.getSnapshot(config);
+  }
+}
+
+export function quantizeByStep(raw: number, step: number, minVal = 0): number {
+  if (!Number.isFinite(raw) || raw <= 0 || !Number.isFinite(step) || step <= 0) return 0;
+  const decimals = Math.max(0, Math.round(-Math.log10(step)));
+  const floored = Math.floor((raw + 1e-12) / step) * step;
+  const rounded = Number(floored.toFixed(decimals));
+  return rounded >= minVal ? rounded : 0;
+}
+
+function quantizeQty(raw: number, price: number): number {
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  if (price >= 1000) return Math.floor(raw * 1000) / 1000;
+  if (price >= 10) return Math.floor(raw * 100) / 100;
+  if (price >= 0.5) return Math.floor(raw * 10) / 10;
+  return Math.floor(raw);
+}
+
+function safeParseJson(str: string): Record<string, unknown> {
+  try {
+    return JSON.parse(str) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}

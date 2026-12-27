@@ -1,0 +1,310 @@
+import crypto from "node:crypto";
+import type { CircuitBreaker } from "../core/circuitBreaker";
+
+export interface BinanceTradeCredentials {
+  apiKey: string;
+  apiSecret: string;
+  testnet: boolean;
+}
+
+export interface ExchangePositionRisk {
+  symbol: string;
+  positionAmt: number;
+  entryPrice: number;
+  markPrice: number;
+  unRealizedProfit: number;
+  liquidationPrice: number;
+  leverage: number;
+}
+
+export interface ExchangeOpenOrder {
+  orderId: string;
+  clientOrderId: string;
+  symbol: string;
+  type: string;
+  side: string;
+}
+
+export class BinanceTradeClient {
+  private readonly breaker: CircuitBreaker;
+
+  constructor(breaker: CircuitBreaker) {
+    this.breaker = breaker;
+  }
+
+  private getBaseUrl(testnet: boolean): string {
+    return testnet ? "https://testnet.binancefuture.com" : "https://fapi.binance.com";
+  }
+
+  private sign(query: string, secret: string): string {
+    return crypto.createHmac("sha256", secret).update(query).digest("hex");
+  }
+
+  private async signedRequest<T>(
+    creds: BinanceTradeCredentials,
+    method: "GET" | "POST" | "DELETE",
+    path: string,
+    params: Record<string, string | number | boolean> = {}
+  ): Promise<T> {
+    return this.breaker.execute(async () => {
+      const qs = new URLSearchParams();
+      for (const [k, v] of Object.entries(params)) {
+        if (v !== undefined && v !== null) qs.append(k, String(v));
+      }
+      qs.append("recvWindow", "5000");
+      qs.append("timestamp", String(Date.now()));
+
+      const queryString = qs.toString();
+      const signature = this.sign(queryString, creds.apiSecret);
+      const url = `${this.getBaseUrl(creds.testnet)}${path}?${queryString}&signature=${signature}`;
+
+      const res = await fetch(url, {
+        method,
+        signal: AbortSignal.timeout(10_000),
+        headers: {
+          "X-MBX-APIKEY": creds.apiKey,
+          Accept: "application/json",
+        },
+      });
+
+      const text = await res.text();
+      if (!res.ok) {
+        throw new Error(`Binance Trade HTTP ${res.status}: ${text}`);
+      }
+      return JSON.parse(text) as T;
+    });
+  }
+
+  async fetchUsdtAvailableBalance(creds: BinanceTradeCredentials): Promise<number> {
+    const balances = await this.signedRequest<Array<{ asset: string; availableBalance: string }>>(
+      creds,
+      "GET",
+      "/fapi/v2/balance"
+    );
+    const usdt = balances.find((b) => b.asset === "USDT");
+    return usdt ? Number(usdt.availableBalance) : 0;
+  }
+
+  async fetchOpenPositionsRisk(creds: BinanceTradeCredentials): Promise<ExchangePositionRisk[]> {
+    const rows = await this.signedRequest<Array<Record<string, string>>>(
+      creds,
+      "GET",
+      "/fapi/v2/positionRisk"
+    );
+    return rows
+      .map((r) => ({
+        symbol: String(r.symbol ?? ""),
+        positionAmt: Number(r.positionAmt ?? 0),
+        entryPrice: Number(r.entryPrice ?? 0),
+        markPrice: Number(r.markPrice ?? 0),
+        unRealizedProfit: Number(r.unRealizedProfit ?? 0),
+        liquidationPrice: Number(r.liquidationPrice ?? 0),
+        leverage: Number(r.leverage ?? 1),
+      }))
+      .filter((p) => p.symbol && Math.abs(p.positionAmt) > 0);
+  }
+
+  async fetchOpenOrders(creds: BinanceTradeCredentials, symbol?: string): Promise<ExchangeOpenOrder[]> {
+    const params: Record<string, string> = {};
+    if (symbol) params.symbol = symbol;
+    const rows = await this.signedRequest<Array<Record<string, unknown>>>(
+      creds,
+      "GET",
+      "/fapi/v1/openOrders",
+      params
+    );
+    return rows.map((r) => ({
+      orderId: String(r.orderId ?? ""),
+      clientOrderId: String(r.clientOrderId ?? ""),
+      symbol: String(r.symbol ?? ""),
+      type: String(r.type ?? ""),
+      side: String(r.side ?? ""),
+    }));
+  }
+
+  async fetchRecentNetIncome(
+    creds: BinanceTradeCredentials,
+    symbol: string,
+    startTimeMs: number
+  ): Promise<number | null> {
+    try {
+      const rows = await this.signedRequest<Array<{ symbol?: string; incomeType?: string; income?: string }>>(
+        creds,
+        "GET",
+        "/fapi/v1/income",
+        { symbol, startTime: startTimeMs, limit: 50 }
+      );
+      let net = 0;
+      let found = false;
+      for (const r of rows) {
+        if (
+          r.symbol === symbol &&
+          (r.incomeType === "REALIZED_PNL" || r.incomeType === "COMMISSION" || r.incomeType === "FUNDING_FEE")
+        ) {
+          net += Number(r.income ?? 0);
+          found = true;
+        }
+      }
+      return found ? Math.round(net * 100) / 100 : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async ensureIsolatedAndLeverage(
+    creds: BinanceTradeCredentials,
+    symbol: string,
+    leverage: number
+  ): Promise<void> {
+    try {
+      await this.signedRequest(creds, "POST", "/fapi/v1/marginType", {
+        symbol,
+        marginType: "ISOLATED",
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes("-4046")) {
+        throw err;
+      }
+    }
+
+    await this.signedRequest(creds, "POST", "/fapi/v1/leverage", {
+      symbol,
+      leverage,
+    });
+  }
+
+  async placeOrderWithSlTp(
+    creds: BinanceTradeCredentials,
+    params: {
+      clientOrderId: string;
+      symbol: string;
+      side: "LONG" | "SHORT";
+      orderType: "MARKET" | "LIMIT";
+      qty: number;
+      entryPrice: number;
+      slPrice: number;
+      tpPrice: number;
+    }
+  ): Promise<{ exchangeOrderId: string; filledPrice: number; filledQty: number }> {
+    const entrySide = params.side === "LONG" ? "BUY" : "SELL";
+    const closeSide = params.side === "LONG" ? "SELL" : "BUY";
+
+    const entryPayload: Record<string, string | number | boolean> = {
+      symbol: params.symbol,
+      side: entrySide,
+      type: params.orderType,
+      quantity: params.qty,
+      newClientOrderId: params.clientOrderId,
+    };
+    if (params.orderType === "LIMIT") {
+      entryPayload.price = params.entryPrice;
+      entryPayload.timeInForce = "GTC";
+    }
+
+    const res = await this.signedRequest<{ orderId: number; avgPrice?: string; executedQty?: string }>(
+      creds,
+      "POST",
+      "/fapi/v1/order",
+      entryPayload
+    );
+
+    let filledPrice = Number(res.avgPrice ?? 0);
+    let filledQty = Number(res.executedQty ?? 0);
+
+    if (params.orderType === "MARKET" && (filledPrice <= 0 || filledQty <= 0)) {
+      await new Promise((r) => setTimeout(r, 250));
+      try {
+        const check = await this.signedRequest<{ avgPrice?: string; executedQty?: string }>(
+          creds,
+          "GET",
+          "/fapi/v1/order",
+          { symbol: params.symbol, orderId: res.orderId }
+        );
+        if (Number(check.avgPrice ?? 0) > 0) filledPrice = Number(check.avgPrice);
+        if (Number(check.executedQty ?? 0) > 0) filledQty = Number(check.executedQty);
+      } catch {
+        // Giữ nguyên giá dự kiến nếu truy vấn kiểm tra bị trễ
+      }
+    }
+
+    const actualQty = filledQty > 0 ? filledQty : params.qty;
+
+    // LÁ CHẮN SINH TỬ CHO TIỀN THẬT:
+    // Gắn SL & TP cứng; nếu đặt SL thất bại (ví dụ giá giật vượt SL) -> đóng thoát vị thế ngay, tuyệt đối không để chạy trần!
+    try {
+      await this.signedRequest(creds, "POST", "/fapi/v1/order", {
+        symbol: params.symbol,
+        side: closeSide,
+        type: "STOP_MARKET",
+        stopPrice: params.slPrice,
+        closePosition: "true",
+        workingType: "MARK_PRICE",
+      });
+
+      await this.signedRequest(creds, "POST", "/fapi/v1/order", {
+        symbol: params.symbol,
+        side: closeSide,
+        type: "TAKE_PROFIT_MARKET",
+        stopPrice: params.tpPrice,
+        closePosition: "true",
+        workingType: "MARK_PRICE",
+      });
+    } catch (slTpErr) {
+      if (params.orderType === "MARKET") {
+        try {
+          await this.closePositionMarket(creds, params.symbol, params.side, actualQty);
+          await this.cancelAllOpenOrders(creds, params.symbol);
+        } catch {
+          // Ghi nhận lỗi khẩn cấp
+        }
+      } else {
+        try {
+          await this.cancelAllOpenOrders(creds, params.symbol);
+        } catch {
+          // ignore
+        }
+      }
+      throw new Error(
+        `Đặt SL/TP trên Binance thất bại nên đã tự động hủy/đóng bảo vệ vị thế: ${
+          slTpErr instanceof Error ? slTpErr.message : String(slTpErr)
+        }`
+      );
+    }
+
+    return {
+      exchangeOrderId: String(res.orderId),
+      filledPrice: filledPrice > 0 ? filledPrice : params.entryPrice,
+      filledQty: actualQty,
+    };
+  }
+
+  async closePositionMarket(
+    creds: BinanceTradeCredentials,
+    symbol: string,
+    side: "LONG" | "SHORT",
+    qty: number
+  ): Promise<void> {
+    const closeSide = side === "LONG" ? "SELL" : "BUY";
+    await this.signedRequest(creds, "POST", "/fapi/v1/order", {
+      symbol,
+      side: closeSide,
+      type: "MARKET",
+      quantity: qty,
+      reduceOnly: "true",
+    });
+  }
+
+  async cancelOrder(creds: BinanceTradeCredentials, symbol: string, clientOrderId: string): Promise<void> {
+    await this.signedRequest(creds, "DELETE", "/fapi/v1/order", {
+      symbol,
+      origClientOrderId: clientOrderId,
+    });
+  }
+
+  async cancelAllOpenOrders(creds: BinanceTradeCredentials, symbol: string): Promise<void> {
+    await this.signedRequest(creds, "DELETE", "/fapi/v1/allOpenOrders", {
+      symbol,
+    });
+  }
+}

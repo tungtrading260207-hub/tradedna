@@ -1,0 +1,288 @@
+import fs from "node:fs";
+import path from "node:path";
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  Menu,
+  nativeImage,
+  powerSaveBlocker,
+  Tray,
+  utilityProcess,
+  type UtilityProcess,
+} from "electron";
+import { LocalVault } from "./security/vault";
+
+let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let engineWorker: UtilityProcess | null = null;
+let powerSaveId: number | null = null;
+let isQuitting = false;
+let vault: LocalVault | null = null;
+
+// Hàng đợi callback đơn giản cho các yêu cầu đồng bộ tới worker
+const pendingResolvers = new Map<string, Array<(val: unknown) => void>>();
+
+function resolvePending(eventType: string, payload: unknown): void {
+  const queue = pendingResolvers.get(eventType);
+  if (!queue || queue.length === 0) return;
+  const resolver = queue.shift();
+  resolver?.(payload);
+}
+
+function requestWorker<T>(outbound: { type: string; [key: string]: unknown }, expectedResponseType: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    if (!engineWorker) {
+      reject(new Error("Engine Worker chưa khởi tạo."));
+      return;
+    }
+    const queue = pendingResolvers.get(expectedResponseType) ?? [];
+    const timer = setTimeout(() => {
+      const idx = queue.indexOf(wrappedResolve);
+      if (idx !== -1) queue.splice(idx, 1);
+      reject(new Error(`Timeout chờ phản hồi từ worker (${expectedResponseType}).`));
+    }, 5000);
+
+    const wrappedResolve = (val: unknown) => {
+      clearTimeout(timer);
+      resolve(val as T);
+    };
+
+    queue.push(wrappedResolve);
+    pendingResolvers.set(expectedResponseType, queue);
+    engineWorker.postMessage(outbound);
+  });
+}
+
+function resolveAppIcon(): Electron.NativeImage | undefined {
+  const candidates = [
+    path.join(__dirname, "../public/icon-192.png"),
+    path.join(__dirname, "../public/tradedna.ico"),
+    path.join(__dirname, "../public/favicon.ico"),
+    path.join(process.resourcesPath || "", "public/icon-192.png"),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      const img = nativeImage.createFromPath(p);
+      if (!img.isEmpty()) return img;
+    }
+  }
+  return undefined;
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 1120,
+    minHeight: 720,
+    title: "TradeDNA — Crypto Quant & Execution Desktop",
+    icon: resolveAppIcon(),
+    backgroundColor: "#0b0f17",
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    void mainWindow.loadURL(devUrl);
+  } else {
+    void mainWindow.loadFile(path.join(__dirname, "../dist/index.html"));
+  }
+
+  // Thu nhỏ xuống System Tray khi đóng cửa sổ để Engine tiếp tục chạy 24/7
+  mainWindow.on("close", (event) => {
+    if (!isQuitting) {
+      event.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+}
+
+function createTray(): void {
+  const icon = resolveAppIcon() ?? nativeImage.createEmpty();
+  tray = new Tray(icon);
+  tray.setToolTip("TradeDNA Desktop Engine (24/7)");
+
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: "Mở Bảng Điều Khiển",
+      click: () => {
+        mainWindow?.show();
+        mainWindow?.focus();
+      },
+    },
+    {
+      label: "Khởi động Engine 24/7",
+      click: () => engineWorker?.postMessage({ type: "START" }),
+    },
+    {
+      label: "Tạm dừng Engine",
+      click: () => engineWorker?.postMessage({ type: "PAUSE" }),
+    },
+    { type: "separator" },
+    {
+      label: "Thoát hoàn toàn",
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+
+  tray.setContextMenu(contextMenu);
+  tray.on("double-click", () => {
+    mainWindow?.show();
+    mainWindow?.focus();
+  });
+}
+
+function startWorker(): void {
+  const workerPath = path.join(__dirname, "worker.cjs");
+  const dbPath = path.join(app.getPath("userData"), "tradedna-desktop.sqlite");
+
+  engineWorker = utilityProcess.fork(workerPath, [], {
+    serviceName: "tradedna-engine-worker",
+  });
+
+  engineWorker.on("message", (msg: { type: string; payload?: unknown }) => {
+    if (msg.type === "INIT_OK") {
+      resolvePending("INIT_OK", msg.payload);
+      if (vault) {
+        engineWorker?.postMessage({ type: "SET_CREDENTIALS", payload: vault.loadCredentials() });
+      }
+      engineWorker?.postMessage({ type: "START" });
+    } else if (msg.type === "STATUS_UPDATE") {
+      resolvePending("STATUS_UPDATE", msg.payload);
+      mainWindow?.webContents.send("engine:status-push", msg.payload);
+    } else if (msg.type === "MARKET_SNAPSHOT") {
+      resolvePending("MARKET_SNAPSHOT", msg.payload);
+    } else if (msg.type === "MARKET_SNAPSHOT_PUSH") {
+      mainWindow?.webContents.send("market:snapshot-push", msg.payload);
+    } else if (msg.type === "FORECAST_SNAPSHOT") {
+      resolvePending("FORECAST_SNAPSHOT", msg.payload);
+    } else if (msg.type === "FORECAST_SNAPSHOT_PUSH") {
+      mainWindow?.webContents.send("forecast:snapshot-push", msg.payload);
+    } else if (msg.type === "SYMBOL_CHARTS") {
+      resolvePending("SYMBOL_CHARTS", msg.payload);
+    } else if (msg.type === "EXECUTION_SNAPSHOT") {
+      resolvePending("EXECUTION_SNAPSHOT", msg.payload);
+    } else if (msg.type === "EXECUTION_SNAPSHOT_PUSH") {
+      mainWindow?.webContents.send("execution:snapshot-push", msg.payload);
+    } else if (msg.type === "LIVE_PRICES_PUSH") {
+      mainWindow?.webContents.send("live:prices-push", msg.payload);
+    } else if (msg.type === "EXECUTION_ACTION_RESULT") {
+      resolvePending("EXECUTION_ACTION_RESULT", msg.payload);
+    } else if (msg.type === "CONFIG_DATA") {
+      resolvePending("CONFIG_DATA", msg.payload);
+    } else if (msg.type === "DB_STATS") {
+      resolvePending("DB_STATS", msg.payload);
+    } else if (msg.type === "LOGS_DATA") {
+      resolvePending("LOGS_DATA", msg.payload);
+    } else if (msg.type === "SHUTDOWN_ACK") {
+      resolvePending("SHUTDOWN_ACK", true);
+    }
+  });
+
+  engineWorker.on("exit", (code) => {
+    if (!isQuitting) {
+      console.error(`[Main] Worker thoát bất thường (code=${code}). Tự khởi động lại sau 3s...`);
+      setTimeout(() => {
+        if (!isQuitting) startWorker();
+      }, 3000);
+    }
+  });
+
+  engineWorker.postMessage({ type: "INIT", dbPath });
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.handle("engine:status", () => requestWorker({ type: "GET_STATUS" }, "STATUS_UPDATE"));
+  ipcMain.handle("market:snapshot", () => requestWorker({ type: "GET_MARKET_SNAPSHOT" }, "MARKET_SNAPSHOT"));
+  ipcMain.handle("forecast:snapshot", () =>
+    requestWorker({ type: "GET_FORECAST_SNAPSHOT" }, "FORECAST_SNAPSHOT")
+  );
+  ipcMain.handle("forecast:charts", (_e, symbol: string) =>
+    requestWorker({ type: "GET_SYMBOL_CHARTS", symbol }, "SYMBOL_CHARTS")
+  );
+  ipcMain.handle("execution:snapshot", () =>
+    requestWorker({ type: "GET_EXECUTION_SNAPSHOT" }, "EXECUTION_SNAPSHOT")
+  );
+  ipcMain.handle("execution:place", (_e, payload: Record<string, unknown>) =>
+    requestWorker({ type: "PLACE_ORDER", payload }, "EXECUTION_ACTION_RESULT")
+  );
+  ipcMain.handle("execution:close", (_e, clientOrderId: string, reason?: string) =>
+    requestWorker({ type: "CLOSE_ORDER", clientOrderId, reason }, "EXECUTION_ACTION_RESULT")
+  );
+  ipcMain.handle("execution:reset-paper", (_e, balance = 10_000) =>
+    requestWorker({ type: "RESET_PAPER", balance }, "EXECUTION_SNAPSHOT")
+  );
+  ipcMain.handle("engine:control", (_e, action: "START" | "PAUSE") =>
+    requestWorker({ type: action }, "STATUS_UPDATE")
+  );
+  ipcMain.handle("config:get", () => requestWorker({ type: "GET_CONFIG" }, "CONFIG_DATA"));
+  ipcMain.handle("config:set", (_e, partial: Record<string, unknown>) =>
+    requestWorker({ type: "UPDATE_CONFIG", payload: partial }, "CONFIG_DATA")
+  );
+  ipcMain.handle("db:stats", () => requestWorker({ type: "GET_DB_STATS" }, "DB_STATS"));
+  ipcMain.handle("db:logs", (_e, limit = 30) =>
+    requestWorker({ type: "GET_LOGS", limit }, "LOGS_DATA")
+  );
+
+  ipcMain.handle("vault:status", () => vault?.getPublicStatus());
+  ipcMain.handle("vault:save", (_e, input: { apiKey: string; apiSecret: string; testnet?: boolean }) => {
+    const res = vault?.saveCredentials(input);
+    engineWorker?.postMessage({ type: "SET_CREDENTIALS", payload: vault?.loadCredentials() ?? null });
+    return res;
+  });
+  ipcMain.handle("vault:clear", () => {
+    const res = vault?.clearCredentials();
+    engineWorker?.postMessage({ type: "SET_CREDENTIALS", payload: null });
+    return res;
+  });
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (mainWindow) {
+      if (!mainWindow.isVisible()) mainWindow.show();
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(() => {
+    Menu.setApplicationMenu(null);
+    vault = new LocalVault(app.getPath("userData"));
+    powerSaveId = powerSaveBlocker.start("prevent-app-suspension");
+
+    registerIpcHandlers();
+    startWorker();
+    createTray();
+    createWindow();
+  });
+
+  app.on("before-quit", async (event) => {
+    if (engineWorker && !isQuitting) {
+      event.preventDefault();
+      isQuitting = true;
+      try {
+        await requestWorker({ type: "SHUTDOWN" }, "SHUTDOWN_ACK");
+      } catch {
+        // Tiến hành thoát dù worker không kịp phản hồi
+      }
+      if (powerSaveId !== null && powerSaveBlocker.isStarted(powerSaveId)) {
+        powerSaveBlocker.stop(powerSaveId);
+      }
+      app.quit();
+    }
+  });
+}

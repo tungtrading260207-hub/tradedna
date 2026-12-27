@@ -1,0 +1,1799 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Activity,
+  Cpu,
+  Database,
+  KeyRound,
+  Layers,
+  LayoutDashboard,
+  Lock,
+  Pause,
+  Play,
+  RefreshCw,
+  Settings,
+  ShieldAlert,
+  ShieldCheck,
+  Terminal,
+  TrendingUp,
+} from "lucide-react";
+import { ForecastChartRow, type SymbolChartsBundle } from "./components/ForecastChartCard";
+import { MrTungBrainDrawer } from "./components/MrTungBrainDrawer";
+import { evaluateLocalAiMatrix } from "./core/localAiMatrix";
+
+type NavTab = "overview" | "sectors" | "forecast" | "execution" | "settings";
+
+interface CircuitSnapshot {
+  name: string;
+  state: "CLOSED" | "OPEN" | "HALF_OPEN";
+  failureCount: number;
+  remainingCooldownMs: number;
+  lastErrorMessage: string;
+}
+
+interface EngineStatus {
+  running: boolean;
+  startedAt: number | null;
+  uptimeSec: number;
+  cycleCount: number;
+  lastTickAt: number | null;
+  memoryRssMb: number;
+  heapUsedMb: number;
+  ringBufferSymbols: number;
+  circuitBreakers: CircuitSnapshot[];
+}
+
+interface EngineConfig {
+  riskPct: number;
+  maxOpenPositions: number;
+  dailyMaxDrawdownPct: number;
+  executionMode: "PAPER" | "LIVE";
+  autoTradeEnabled: boolean;
+  minQuoteVolume24hUsdt: number;
+  minForecastProbability: number;
+  minRiskRewardRatio: number;
+  maxEntryDriftPct: number;
+}
+
+interface DbStats {
+  dbPath: string;
+  journalMode: string;
+  candleCount: number;
+  rankingCount: number;
+  orderCount: number;
+  logCount: number;
+  fileSizeBytes: number;
+}
+
+interface LogEntry {
+  id: number;
+  level: "INFO" | "WARN" | "ERROR";
+  source: string;
+  message: string;
+  created_at: number;
+}
+
+interface VaultStatus {
+  hasKeys: boolean;
+  encryptionAvailable: boolean;
+  maskedApiKey: string | null;
+  testnet: boolean;
+  updatedAt: number | null;
+}
+
+interface CleanAssetItem {
+  symbol: string;
+  sector: string;
+  lastPrice: number;
+  priceChangePercent: number;
+  rsVsBtc24h: number;
+  quoteVolume24h: number;
+  tradesCount24h: number;
+  volatility24hPct: number;
+  liquidityRankScore: number;
+  fundingRatePct: number | null;
+  openInterestUsd: number | null;
+  takerBuyPct1h: number | null;
+}
+
+interface SectorSummary {
+  sector: string;
+  assetCount: number;
+  totalQuoteVolume24h: number;
+  weightedChange24hPct: number;
+  leaderSymbol: string;
+  leaderChange24hPct: number;
+}
+
+interface TierSyncState {
+  lastSyncAt: number | null;
+  syncedSymbols: number;
+  inProgress: boolean;
+  lastError: string | null;
+}
+
+interface MarketMonitorSnapshot {
+  wsConnected: boolean;
+  wsLastPacketAt: number;
+  wsTickerCount: number;
+  filterResult: {
+    totalScanned: number;
+    passedCount: number;
+    rejectedCount: number;
+    rejectedReasons: {
+      ineligibleContract: number;
+      lowLiquidity: number;
+      invalidOrNoisyPrice: number;
+    };
+    cleanAssets: CleanAssetItem[];
+    sectors: SectorSummary[];
+    filteredAt: number;
+  } | null;
+  tiers: {
+    tf1d: TierSyncState;
+    tf1h: TierSyncState;
+    tf5m: TierSyncState;
+  };
+  candleCoverage: Record<string, { d1: number; h1: number; m5: number; ready: boolean }>;
+}
+
+interface TimeframeForecastSummary {
+  bias: "LONG" | "SHORT" | "NEUTRAL";
+  probability: number;
+  expectedReturnPct: number;
+  regime: string;
+  projectedBarsCount: number;
+}
+
+interface ForecastRankingItem {
+  symbol: string;
+  sector: string;
+  tier: "S-TIER" | "A-TIER" | "WATCH" | "AVOID";
+  score: number;
+  direction: "LONG" | "SHORT" | "NEUTRAL";
+  triggerState: "GOLDEN_TRIGGER" | "WAITING_PULLBACK" | "CHASE_BLOCKED" | "WATCHING";
+  triggerReason: string;
+  lastPrice: number;
+  suggestedEntry: number;
+  stopLoss: number;
+  takeProfit1: number;
+  takeProfit2: number;
+  takeProfit3: number;
+  riskRewardRatio: number;
+  effectiveRRAtCurrentPrice: number;
+  entryDriftPct: number;
+  slDistancePct?: number;
+  optimalLeverage: number;
+  liquidationPrice?: number;
+  tf1d: TimeframeForecastSummary;
+  tf1h: TimeframeForecastSummary;
+  tf5m: TimeframeForecastSummary | null;
+  fundingRatePct: number | null;
+  openInterestUsd: number | null;
+  takerBuyPct1h: number | null;
+  rsVsBtc24h: number;
+  updatedAt: number;
+}
+
+interface ForecastSnapshot {
+  evaluatedCount: number;
+  goldenTriggerCount: number;
+  waitingPullbackCount: number;
+  sTierCount: number;
+  items: ForecastRankingItem[];
+  evaluatedAt: number;
+}
+
+interface OrderRecord {
+  clientOrderId: string;
+  exchangeOrderId: string | null;
+  symbol: string;
+  side: "LONG" | "SHORT";
+  mode: "PAPER" | "LIVE";
+  status: "PENDING" | "ACTIVE" | "CLOSED" | "CANCELLED";
+  entryPrice: number;
+  slPrice: number;
+  tpPrice: number;
+  qty: number;
+  leverage: number;
+  riskPct: number;
+  pnl: number;
+  createdAt: number;
+  updatedAt: number;
+  metaJson: string;
+}
+
+interface ExecutionSnapshot {
+  mode: "PAPER" | "LIVE";
+  autoTradeEnabled: boolean;
+  availableBalanceUsdt: number;
+  unrealizedPnlUsd?: number;
+  unrealizedPnlVnd?: number;
+  usdtVndRate?: number;
+  dailyRealizedPnlUsd: number;
+  dailyDrawdownPct: number;
+  killSwitchActive: boolean;
+  activeCount: number;
+  pendingCount: number;
+  maxOpenPositions: number;
+  winRatePct: number;
+  totalClosedTrades: number;
+  openOrders: OrderRecord[];
+  closedOrders: OrderRecord[];
+}
+
+declare global {
+  interface Window {
+    desktopApi?: {
+      getEngineStatus: () => Promise<EngineStatus>;
+      getMarketSnapshot: () => Promise<MarketMonitorSnapshot | null>;
+      getForecastSnapshot: () => Promise<ForecastSnapshot | null>;
+      getSymbolCharts: (symbol: string) => Promise<SymbolChartsBundle | null>;
+      getExecutionSnapshot: () => Promise<ExecutionSnapshot | null>;
+      placeOrder: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string; snapshot?: ExecutionSnapshot }>;
+      closeOrder: (clientOrderId: string, reason?: string) => Promise<{ ok: boolean; error?: string; snapshot?: ExecutionSnapshot }>;
+      resetPaperBalance: (balance?: number) => Promise<ExecutionSnapshot | null>;
+      controlEngine: (action: "START" | "PAUSE") => Promise<EngineStatus>;
+      getConfig: () => Promise<EngineConfig>;
+      saveConfig: (partial: Partial<EngineConfig>) => Promise<EngineConfig>;
+      getDbStats: () => Promise<DbStats>;
+      getRecentLogs: (limit?: number) => Promise<LogEntry[]>;
+      getVaultStatus: () => Promise<VaultStatus>;
+      saveVaultCredentials: (input: {
+        apiKey: string;
+        apiSecret: string;
+        testnet?: boolean;
+      }) => Promise<VaultStatus>;
+      clearVaultCredentials: () => Promise<VaultStatus>;
+      onEngineStatus: (cb: (status: EngineStatus) => void) => () => void;
+      onMarketSnapshot: (cb: (snap: MarketMonitorSnapshot) => void) => () => void;
+      onForecastSnapshot: (cb: (forecast: ForecastSnapshot) => void) => () => void;
+      onExecutionSnapshot: (cb: (exec: ExecutionSnapshot) => void) => () => void;
+      onLivePrices: (
+        cb: (data: {
+          prices: Record<string, { p: number; c: number }>;
+          executionSnapshot: ExecutionSnapshot | null;
+          ts: number;
+        }) => void
+      ) => () => void;
+    };
+  }
+}
+
+const NAV_ITEMS: Array<{ id: NavTab; label: string; badge?: string; icon: typeof LayoutDashboard }> = [
+  { id: "overview", label: "Trung tâm Điều khiển", icon: LayoutDashboard },
+  { id: "sectors", label: "Xếp hạng Ngành", icon: Layers },
+  { id: "forecast", label: "Kèo Vàng Dự phóng", icon: TrendingUp },
+  { id: "execution", label: "Lệnh & Quản trị Rủi ro", icon: Activity },
+  { id: "settings", label: "Cấu hình & Két sắt API", icon: Settings },
+];
+
+function formatUsdCompact(n: number): string {
+  if (n >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1e6) return `$${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `$${(n / 1e3).toFixed(0)}K`;
+  return `$${n.toFixed(0)}`;
+}
+
+function formatUptime(sec: number): string {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function formatTime(ts: number | null): string {
+  if (!ts) return "—";
+  return new Date(ts).toLocaleTimeString("vi-VN", { hour12: false });
+}
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<NavTab>("overview");
+  const [status, setStatus] = useState<EngineStatus | null>(null);
+  const [config, setConfig] = useState<EngineConfig | null>(null);
+  const [dbStats, setDbStats] = useState<DbStats | null>(null);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [vault, setVault] = useState<VaultStatus | null>(null);
+  const [market, setMarket] = useState<MarketMonitorSnapshot | null>(null);
+  const [forecast, setForecast] = useState<ForecastSnapshot | null>(null);
+  const [executionSnap, setExecutionSnap] = useState<ExecutionSnapshot | null>(null);
+  const [livePrices, setLivePrices] = useState<Record<string, { p: number; c: number }>>({});
+  const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
+  const [chartBundle, setChartBundle] = useState<SymbolChartsBundle | null>(null);
+  const [showForecastCharts, setShowForecastCharts] = useState(true);
+  const [brainOpen, setBrainOpen] = useState(false);
+  const [selectedOrderSymbol, setSelectedOrderSymbol] = useState<string | null>(null);
+  const [orderChartBundle, setOrderChartBundle] = useState<SymbolChartsBundle | null>(null);
+  const [forecastOnlyGolden, setForecastOnlyGolden] = useState(false);
+  const [forecastBiasFilter, setForecastBiasFilter] = useState<"ALL" | "LONG" | "SHORT">("ALL");
+  const [selectedSector, setSelectedSector] = useState<string>("ALL");
+  const [searchSymbol, setSearchSymbol] = useState("");
+  const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+
+  // Form state cho Cấu hình vốn & Vault
+  const [draftConfig, setDraftConfig] = useState<EngineConfig | null>(null);
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [apiSecretInput, setApiSecretInput] = useState("");
+  const [testnetInput, setTestnetInput] = useState(false);
+
+  const refreshAll = useCallback(async () => {
+    const api = window.desktopApi;
+    if (!api) return;
+    const [st, cfg, stats, recentLogs, v, snap, fc, ex] = await Promise.all([
+      api.getEngineStatus(),
+      api.getConfig(),
+      api.getDbStats(),
+      api.getRecentLogs(30),
+      api.getVaultStatus(),
+      api.getMarketSnapshot(),
+      api.getForecastSnapshot(),
+      api.getExecutionSnapshot(),
+    ]);
+    setStatus(st);
+    setConfig(cfg);
+    setDraftConfig(cfg);
+    setDbStats(stats);
+    setLogs(recentLogs);
+    setVault(v);
+    if (snap) setMarket(snap);
+    if (fc) setForecast(fc);
+    if (ex) setExecutionSnap(ex);
+  }, []);
+
+  useEffect(() => {
+    void refreshAll();
+    const api = window.desktopApi;
+    if (!api) return;
+    const unsubStatus = api.onEngineStatus((next) => {
+      setStatus(next);
+      void api.getRecentLogs(30).then(setLogs);
+      void api.getDbStats().then(setDbStats);
+    });
+    const unsubMarket = api.onMarketSnapshot((snap) => {
+      setMarket(snap);
+    });
+    const unsubForecast = api.onForecastSnapshot((fc) => {
+      setForecast(fc);
+    });
+    const unsubExec = api.onExecutionSnapshot((ex) => {
+      setExecutionSnap(ex);
+    });
+    const unsubLive = api.onLivePrices((data) => {
+      setLivePrices(data.prices);
+      if (data.executionSnapshot) {
+        setExecutionSnap(data.executionSnapshot);
+      }
+    });
+    return () => {
+      unsubStatus();
+      unsubMarket();
+      unsubForecast();
+      unsubExec();
+      unsubLive();
+    };
+  }, [refreshAll]);
+
+  // Tự động chọn mã đầu bảng nếu chưa chọn và nạp lại 3 biểu đồ khi có dự phóng mới
+  useEffect(() => {
+    const api = window.desktopApi;
+    if (!api || !forecast || forecast.items.length === 0) return;
+    const target =
+      selectedSymbol && forecast.items.some((i) => i.symbol === selectedSymbol)
+        ? selectedSymbol
+        : forecast.items[0].symbol;
+    if (target !== selectedSymbol) {
+      setSelectedSymbol(target);
+    }
+    void api.getSymbolCharts(target).then((bundle) => {
+      if (bundle) setChartBundle(bundle);
+    });
+  }, [forecast, selectedSymbol]);
+
+  // Tự động nạp 3 biểu đồ dự phóng cho lệnh đang đánh (ưu tiên lệnh đang chọn hoặc lệnh đầu tiên)
+  useEffect(() => {
+    const api = window.desktopApi;
+    const open = executionSnap?.openOrders ?? [];
+    if (!api || open.length === 0) {
+      setOrderChartBundle(null);
+      return;
+    }
+    const targetOrder =
+      open.find((o) => o.symbol === selectedOrderSymbol) ?? open[0];
+    if (targetOrder.symbol !== selectedOrderSymbol) {
+      setSelectedOrderSymbol(targetOrder.symbol);
+    }
+    void api.getSymbolCharts(targetOrder.symbol).then((bundle) => {
+      if (bundle) {
+        // Gắn đúng tọa độ Entry / SL / TP của lệnh đang giữ lên biểu đồ
+        setOrderChartBundle({
+          ...bundle,
+          direction: targetOrder.side,
+          suggestedEntry: targetOrder.entryPrice,
+          stopLoss: targetOrder.slPrice,
+          takeProfit3: targetOrder.tpPrice,
+        });
+      }
+    });
+  }, [executionSnap, forecast, selectedOrderSymbol]);
+
+  const toggleEngine = async () => {
+    if (!window.desktopApi || !status) return;
+    const next = await window.desktopApi.controlEngine(status.running ? "PAUSE" : "START");
+    setStatus(next);
+    void refreshAll();
+  };
+
+  const handleSaveConfig = async () => {
+    if (!window.desktopApi || !draftConfig) return;
+    try {
+      const saved = await window.desktopApi.saveConfig(draftConfig);
+      setConfig(saved);
+      setDraftConfig(saved);
+      setNotice({ type: "ok", text: "Đã lưu cấu hình quản trị vốn & bộ lọc xuống SQLite." });
+      void refreshAll();
+    } catch (err) {
+      setNotice({ type: "err", text: err instanceof Error ? err.message : "Lỗi lưu cấu hình." });
+    }
+  };
+
+  const handleSaveVault = async () => {
+    if (!window.desktopApi) return;
+    try {
+      const next = await window.desktopApi.saveVaultCredentials({
+        apiKey: apiKeyInput,
+        apiSecret: apiSecretInput,
+        testnet: testnetInput,
+      });
+      setVault(next);
+      setApiKeyInput("");
+      setApiSecretInput("");
+      setNotice({ type: "ok", text: "Đã mã hóa DPAPI và lưu API Key Binance an toàn trên PC." });
+    } catch (err) {
+      setNotice({ type: "err", text: err instanceof Error ? err.message : "Không thể lưu API Key." });
+    }
+  };
+
+  const handleClearVault = async () => {
+    if (!window.desktopApi) return;
+    const next = await window.desktopApi.clearVaultCredentials();
+    setVault(next);
+    setNotice({ type: "ok", text: "Đã xóa khóa API khỏi két sắt cục bộ." });
+  };
+
+  const handleQuickOrder = async (item: ForecastRankingItem) => {
+    if (!window.desktopApi || item.direction === "NEUTRAL") return;
+    const isTrigger = item.triggerState === "GOLDEN_TRIGGER";
+    const liveP = livePrices[item.symbol]?.p ?? item.lastPrice;
+    const res = await window.desktopApi.placeOrder({
+      symbol: item.symbol,
+      side: item.direction,
+      entryPrice: isTrigger ? liveP : item.suggestedEntry,
+      slPrice: item.stopLoss,
+      tpPrice: item.takeProfit3,
+      leverage: item.optimalLeverage,
+      orderType: isTrigger ? "MARKET" : "LIMIT",
+      reason: `1-Click (${item.tier} ${item.score}đ)`,
+    });
+    if (res.ok) {
+      if (res.snapshot) setExecutionSnap(res.snapshot);
+      setNotice({
+        type: "ok",
+        text: `Đã gửi lệnh ${item.direction} ${item.symbol} (${isTrigger ? "MARKET" : "LIMIT"}).`,
+      });
+    } else {
+      setNotice({ type: "err", text: res.error ?? "Không thể mở lệnh." });
+    }
+  };
+
+  const handleCloseOrder = async (clientOrderId: string) => {
+    if (!window.desktopApi) return;
+    const res = await window.desktopApi.closeOrder(clientOrderId, "Đóng thủ công trên UI");
+    if (res.ok) {
+      if (res.snapshot) setExecutionSnap(res.snapshot);
+      setNotice({ type: "ok", text: "Đã xử lý đóng/hủy lệnh." });
+    } else {
+      setNotice({ type: "err", text: res.error ?? "Lỗi đóng lệnh." });
+    }
+  };
+
+  const handleResetPaper = async () => {
+    if (!window.desktopApi) return;
+    const snap = await window.desktopApi.resetPaperBalance(10_000);
+    if (snap) setExecutionSnap(snap);
+    setNotice({ type: "ok", text: "Đã đặt lại tài khoản PAPER về $10,000 USDT." });
+  };
+
+  const handleToggleAutoTrade = async () => {
+    if (!window.desktopApi || !config) return;
+    const nextVal = !config.autoTradeEnabled;
+    const saved = await window.desktopApi.saveConfig({ autoTradeEnabled: nextVal });
+    setConfig(saved);
+    setDraftConfig(saved);
+    setNotice({
+      type: "ok",
+      text: nextVal
+        ? "Đã BẬT chế độ Tự động hoàn toàn (Full-Auto) cho các kèo S-TIER / A-TIER."
+        : "Đã chuyển về chế độ Bán tự động (Semi-Auto 1-Click).",
+    });
+    void refreshAll();
+  };
+
+  const forecastAiVerdict = useMemo(() => {
+    if (!chartBundle) return null;
+    const fcItem = forecast?.items.find((i) => i.symbol === chartBundle.symbol);
+    const liveP = livePrices[chartBundle.symbol]?.p ?? chartBundle.lastPrice;
+    return evaluateLocalAiMatrix({
+      symbol: chartBundle.symbol,
+      lastPrice: liveP,
+      direction: chartBundle.direction,
+      triggerState: fcItem?.triggerState,
+      score: fcItem?.score,
+      entryDriftPct: fcItem?.entryDriftPct,
+      riskRewardRatio: fcItem?.riskRewardRatio,
+      effectiveRR: fcItem?.effectiveRRAtCurrentPrice,
+      tf1d: fcItem?.tf1d ?? chartBundle.timeframes.d1.summary,
+      tf1h: fcItem?.tf1h ?? chartBundle.timeframes.h1.summary,
+      tf5m: fcItem?.tf5m ?? chartBundle.timeframes.m5.summary,
+      fundingRatePct: fcItem?.fundingRatePct,
+      takerBuyPct1h: fcItem?.takerBuyPct1h,
+      rsVsBtc24h: fcItem?.rsVsBtc24h,
+    });
+  }, [chartBundle, forecast, livePrices]);
+
+  const orderAiVerdict = useMemo(() => {
+    if (!orderChartBundle) return null;
+    const ord = executionSnap?.openOrders.find((o) => o.symbol === orderChartBundle.symbol);
+    const fcItem = forecast?.items.find((i) => i.symbol === orderChartBundle.symbol);
+    const liveP = livePrices[orderChartBundle.symbol]?.p ?? orderChartBundle.lastPrice;
+    return evaluateLocalAiMatrix({
+      symbol: orderChartBundle.symbol,
+      lastPrice: liveP,
+      direction: orderChartBundle.direction,
+      tf1d: fcItem?.tf1d ?? orderChartBundle.timeframes.d1.summary,
+      tf1h: fcItem?.tf1h ?? orderChartBundle.timeframes.h1.summary,
+      tf5m: fcItem?.tf5m ?? orderChartBundle.timeframes.m5.summary,
+      fundingRatePct: fcItem?.fundingRatePct,
+      takerBuyPct1h: fcItem?.takerBuyPct1h,
+      rsVsBtc24h: fcItem?.rsVsBtc24h,
+      activeOrder: ord
+        ? {
+            side: ord.side,
+            status: ord.status === "PENDING" ? "PENDING" : "ACTIVE",
+            entryPrice: ord.entryPrice,
+            slPrice: ord.slPrice,
+            tpPrice: ord.tpPrice,
+            pnl: ord.pnl,
+          }
+        : null,
+    });
+  }, [orderChartBundle, executionSnap, forecast, livePrices]);
+
+  const fapiBreaker = status?.circuitBreakers?.[0];
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
+      {/* SIDEBAR TRÁI CỐ ĐỊNH */}
+      <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-[hsl(var(--sidebar-background))]">
+        {/* Brand Header */}
+        <div className="flex items-center gap-3 border-b border-[hsl(var(--sidebar-border))] px-4 py-4">
+          <img src="./logo.png" alt="TradeDNA" className="h-10 w-10 rounded-lg shadow-gold" />
+          <div className="min-w-0">
+            <div className="bg-gradient-to-r from-amber-200 via-yellow-400 to-amber-500 bg-clip-text text-base font-extrabold tracking-wider text-transparent">
+              TRADEDNA
+            </div>
+            <div className="text-[11px] font-medium text-muted-foreground">
+              QUANT DESKTOP • 24/7
+            </div>
+          </div>
+        </div>
+
+        {/* Navigation */}
+        <nav className="flex-1 space-y-1 p-3">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setActiveTab(item.id)}
+                className={`flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left text-xs font-medium transition ${
+                  active
+                    ? "border border-primary/40 bg-primary/10 text-primary shadow-sm"
+                    : "border border-transparent text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{item.label}</span>
+                </span>
+                {item.badge && (
+                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Worker Status Footer (Nền trong suốt, đổi màu chữ động) */}
+        <div className="border-t border-[hsl(var(--sidebar-border))] bg-transparent p-3.5 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-muted-foreground">Tiến trình nền</span>
+            <span className={`font-bold ${status?.running ? "text-emerald-400" : "text-rose-400"}`}>
+              ● {status?.running ? "ĐANG CHẠY" : "TẠM DỪNG"}
+            </span>
+          </div>
+          <div className="mt-1.5 flex items-center justify-between text-[11px] text-muted-foreground">
+            <span>Uptime: {formatUptime(status?.uptimeSec ?? 0)}</span>
+            <span>RAM: {status?.memoryRssMb ?? 0} MB</span>
+          </div>
+        </div>
+      </aside>
+
+      {/* KHU VỰC NỘI DUNG CHÍNH */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Topbar */}
+        <header className="flex h-16 shrink-0 items-center justify-between border-b border-border bg-card/40 px-6 backdrop-blur">
+          <div className="flex items-center gap-3">
+            <h2 className="text-sm font-bold tracking-wide text-foreground">
+              {NAV_ITEMS.find((n) => n.id === activeTab)?.label}
+            </h2>
+            <span className="rounded border border-primary/30 bg-transparent px-2 py-0.5 text-[11px] font-semibold text-primary">
+              Đa khung 1D → 1H → 5M
+            </span>
+            <span
+              className={`rounded border px-2 py-0.5 text-[11px] font-semibold bg-transparent ${
+                config?.executionMode === "LIVE"
+                  ? "border-amber-500/40 text-amber-400"
+                  : "border-sky-500/40 text-sky-400"
+              }`}
+            >
+              {config?.executionMode ?? "PAPER"}
+            </span>
+            <button
+              onClick={() => void handleToggleAutoTrade()}
+              title="Bấm để bật/tắt Tự động vào lệnh (Full-Auto)"
+              className={`rounded border px-2.5 py-0.5 text-[11px] font-bold bg-transparent transition ${
+                config?.autoTradeEnabled
+                  ? "border-emerald-500/60 text-emerald-400 hover:border-emerald-400"
+                  : "border-amber-500/40 text-amber-400 hover:border-amber-400"
+              }`}
+            >
+              {config?.autoTradeEnabled ? "● FULL-AUTO ĐANG BẬT" : "○ SEMI-AUTO (BẤM BẬT AUTO)"}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <button
+              onClick={() => setBrainOpen((v) => !v)}
+              className="flex items-center gap-1.5 rounded-lg border border-primary/50 bg-transparent px-3 py-1.5 text-xs font-bold text-primary transition hover:border-primary hover:bg-primary/10"
+            >
+              MrTung Brain AI
+            </button>
+            <button
+              onClick={() => void refreshAll()}
+              className="flex items-center gap-1.5 rounded-lg border border-border bg-transparent px-3 py-1.5 text-xs text-muted-foreground transition hover:border-primary/40 hover:text-foreground"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Làm mới
+            </button>
+            <button
+              onClick={toggleEngine}
+              className={`flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold transition ${
+                status?.running
+                  ? "border border-rose-500/50 bg-transparent text-rose-400 hover:border-rose-400"
+                  : "bg-gradient-gold text-primary-foreground shadow-gold hover:opacity-95"
+              }`}
+            >
+              {status?.running ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+              {status?.running ? "Tạm dừng Engine" : "Khởi động 24/7"}
+            </button>
+          </div>
+        </header>
+
+        {/* Main Scrollable Viewport */}
+        <main className="flex-1 overflow-y-auto p-4">
+          {notice && (
+            <div
+              className={`mb-4 flex items-center justify-between rounded-lg border bg-transparent px-4 py-2.5 text-xs font-medium ${
+                notice.type === "ok"
+                  ? "border-emerald-500/40 text-emerald-400"
+                  : "border-rose-500/40 text-rose-400"
+              }`}
+            >
+              <span>{notice.text}</span>
+              <button onClick={() => setNotice(null)} className="text-[11px] opacity-75 hover:opacity-100">
+                Đóng
+              </button>
+            </div>
+          )}
+
+          {activeTab === "overview" && (
+            <div className="space-y-6">
+              {/* 4 KPI Cards */}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+                <div className="rounded-xl border border-border bg-gradient-card p-4 shadow-card">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Động cơ Ngầm 24/7</span>
+                    <Cpu className="h-4 w-4 text-primary" />
+                  </div>
+                  <div className={`mt-2 text-xl font-bold ${status?.running ? "text-emerald-400" : "text-rose-400"}`}>
+                    {status?.running ? "HOẠT ĐỘNG" : "TẠM DỪNG"}
+                  </div>
+                  <div className="mt-1.5 text-[11px] text-muted-foreground">
+                    Chu kỳ: {status?.cycleCount ?? 0} • Tick cuối: {formatTime(status?.lastTickAt ?? null)}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-border bg-gradient-card p-4 shadow-card">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Quản trị Vốn Mặc định</span>
+                    <ShieldCheck className="h-4 w-4 text-primary" />
+                  </div>
+                  <div className="mt-2 text-xl font-bold text-primary">
+                    {config?.riskPct ?? 2}% / Lệnh
+                  </div>
+                  <div className="mt-1.5 text-[11px] text-muted-foreground">
+                    Tối đa {config?.maxOpenPositions ?? 5} vị thế • Kill-Switch {config?.dailyMaxDrawdownPct ?? 6}%
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-border bg-gradient-card p-4 shadow-card">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Kho SQLite Cục bộ</span>
+                    <Database className="h-4 w-4 text-primary" />
+                  </div>
+                  <div className="mt-2 text-xl font-bold uppercase text-sky-400">
+                    {dbStats?.journalMode ?? "WAL"}
+                  </div>
+                  <div className="mt-1.5 text-[11px] text-muted-foreground">
+                    Nến: {dbStats?.candleCount ?? 0} • Lệnh: {dbStats?.orderCount ?? 0} • Log: {dbStats?.logCount ?? 0}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-border bg-gradient-card p-4 shadow-card">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Cầu dao API & Két sắt</span>
+                    <KeyRound className="h-4 w-4 text-primary" />
+                  </div>
+                  <div
+                    className={`mt-2 text-xl font-bold ${
+                      fapiBreaker?.state === "OPEN" ? "text-rose-400" : "text-emerald-400"
+                    }`}
+                  >
+                    {fapiBreaker?.state ?? "CLOSED"}
+                  </div>
+                  <div className={`mt-1.5 text-[11px] ${vault?.hasKeys ? "text-emerald-400" : "text-amber-400"}`}>
+                    {vault?.hasKeys ? `API: ${vault.maskedApiKey}` : "Chưa nạp Binance API Key"}
+                  </div>
+                </div>
+              </div>
+
+              {/* Bảng Trạng thái Đa tầng & Nhật ký hệ thống (Nền trong suốt, đổi màu chữ động) */}
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
+                <div className="rounded-xl border border-border bg-transparent p-5 lg:col-span-2">
+                  <h3 className="mb-4 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-primary">
+                    <Layers className="h-4 w-4" />
+                    Trạng thái Kiến trúc Phễu 3 Tầng
+                  </h3>
+                  <div className="space-y-3 text-xs">
+                    <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
+                      <span className="text-muted-foreground">Luồng giá WebSocket (1s)</span>
+                      <span className={`font-semibold ${market?.wsConnected ? "text-emerald-400" : "text-amber-400"}`}>
+                        {market?.wsConnected
+                          ? `LIVE (${market.wsTickerCount} mã)`
+                          : "Đang kết nối..."}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
+                      <span className="text-muted-foreground">Siết lọc mã rác & Ngành</span>
+                      <span className={`font-semibold ${market?.filterResult ? "text-emerald-400" : "text-amber-400"}`}>
+                        {market?.filterResult
+                          ? `${market.filterResult.passedCount}/${market.filterResult.totalScanned} mã sạch (${market.filterResult.sectors.length} ngành)`
+                          : "Đang quét..."}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
+                      <span className="text-muted-foreground">Tầng 1 — Dữ liệu 1D (15m/lần)</span>
+                      <span
+                        className={`font-semibold ${
+                          market?.tiers.tf1d.inProgress
+                            ? "text-sky-400"
+                            : market?.tiers.tf1d.syncedSymbols
+                            ? "text-emerald-400"
+                            : "text-amber-400"
+                        }`}
+                      >
+                        {market?.tiers.tf1d.inProgress
+                          ? "Đang đồng bộ..."
+                          : market?.tiers.tf1d.syncedSymbols
+                          ? `${market.tiers.tf1d.syncedSymbols} mã (${formatTime(market.tiers.tf1d.lastSyncAt)})`
+                          : "Chờ chu kỳ"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
+                      <span className="text-muted-foreground">Tầng 2 — Dữ liệu 1H (5m/lần)</span>
+                      <span
+                        className={`font-semibold ${
+                          market?.tiers.tf1h.inProgress
+                            ? "text-sky-400"
+                            : market?.tiers.tf1h.syncedSymbols
+                            ? "text-emerald-400"
+                            : "text-amber-400"
+                        }`}
+                      >
+                        {market?.tiers.tf1h.inProgress
+                          ? "Đang đồng bộ..."
+                          : market?.tiers.tf1h.syncedSymbols
+                          ? `${market.tiers.tf1h.syncedSymbols} mã (${formatTime(market.tiers.tf1h.lastSyncAt)})`
+                          : "Chờ chu kỳ"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-muted-foreground">Tầng 3 — Dữ liệu 5M (1m/lần)</span>
+                      <span
+                        className={`font-semibold ${
+                          market?.tiers.tf5m.inProgress
+                            ? "text-sky-400"
+                            : market?.tiers.tf5m.syncedSymbols
+                            ? "text-emerald-400"
+                            : "text-amber-400"
+                        }`}
+                      >
+                        {market?.tiers.tf5m.inProgress
+                          ? "Đang đồng bộ..."
+                          : market?.tiers.tf5m.syncedSymbols
+                          ? `${market.tiers.tf5m.syncedSymbols} mã (${formatTime(market.tiers.tf5m.lastSyncAt)})`
+                          : "Chờ chu kỳ"}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-border bg-transparent p-5 lg:col-span-3">
+                  <h3 className="mb-4 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-primary">
+                    <Terminal className="h-4 w-4" />
+                    Nhật ký Hệ thống Cục bộ (SQLite)
+                  </h3>
+                  <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1 font-mono text-[11px]">
+                    {logs.length === 0 ? (
+                      <div className="text-muted-foreground">Chưa có nhật ký nào.</div>
+                    ) : (
+                      logs.map((log) => (
+                        <div
+                          key={log.id}
+                          className="flex items-start gap-2.5 border-b border-border/40 py-1.5 bg-transparent"
+                        >
+                          <span className="shrink-0 text-muted-foreground">{formatTime(log.created_at)}</span>
+                          <span
+                            className={`shrink-0 font-bold ${
+                              log.level === "ERROR"
+                                ? "text-rose-400"
+                                : log.level === "WARN"
+                                ? "text-amber-400"
+                                : "text-emerald-400"
+                            }`}
+                          >
+                            [{log.level}]
+                          </span>
+                          <span className="shrink-0 text-sky-400">{log.source}:</span>
+                          <span className="text-foreground/90">{log.message}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === "settings" && draftConfig && (
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+              {/* Cấu hình Quản trị vốn & Bộ lọc */}
+              <div className="rounded-xl border border-border bg-gradient-card p-6 shadow-card">
+                <h3 className="mb-1 text-sm font-bold text-primary">Quản trị Vốn & Bộ lọc Tín hiệu</h3>
+                <p className="mb-5 text-xs text-muted-foreground">
+                  Lưu trực tiếp vào SQLite cục bộ. Áp dụng tức thì cho cả Bán tự động và Tự động.
+                </p>
+
+                <div className="grid grid-cols-2 gap-4 text-xs">
+                  <label className="space-y-1.5">
+                    <span className="text-muted-foreground">Rủi ro mỗi lệnh (%)</span>
+                    <input
+                      type="number"
+                      step="0.25"
+                      value={draftConfig.riskPct}
+                      onChange={(e) => setDraftConfig({ ...draftConfig, riskPct: Number(e.target.value) })}
+                      className="w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground focus:border-primary focus:outline-none"
+                    />
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="text-muted-foreground">Số lệnh mở tối đa</span>
+                    <input
+                      type="number"
+                      value={draftConfig.maxOpenPositions}
+                      onChange={(e) =>
+                        setDraftConfig({ ...draftConfig, maxOpenPositions: Number(e.target.value) })
+                      }
+                      className="w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground focus:border-primary focus:outline-none"
+                    />
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="text-muted-foreground">Kill-Switch lỗ ngày (%)</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={draftConfig.dailyMaxDrawdownPct}
+                      onChange={(e) =>
+                        setDraftConfig({ ...draftConfig, dailyMaxDrawdownPct: Number(e.target.value) })
+                      }
+                      className="w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground focus:border-primary focus:outline-none"
+                    />
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="text-muted-foreground">Vol 24h tối thiểu (USDT)</span>
+                    <input
+                      type="number"
+                      step="1000000"
+                      value={draftConfig.minQuoteVolume24hUsdt}
+                      onChange={(e) =>
+                        setDraftConfig({ ...draftConfig, minQuoteVolume24hUsdt: Number(e.target.value) })
+                      }
+                      className="w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground focus:border-primary focus:outline-none"
+                    />
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="text-muted-foreground">Xác suất dự phóng tối thiểu (%)</span>
+                    <input
+                      type="number"
+                      value={draftConfig.minForecastProbability}
+                      onChange={(e) =>
+                        setDraftConfig({ ...draftConfig, minForecastProbability: Number(e.target.value) })
+                      }
+                      className="w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground focus:border-primary focus:outline-none"
+                    />
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="text-muted-foreground">Tỷ lệ R:R tối thiểu</span>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={draftConfig.minRiskRewardRatio}
+                      onChange={(e) =>
+                        setDraftConfig({ ...draftConfig, minRiskRewardRatio: Number(e.target.value) })
+                      }
+                      className="w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground focus:border-primary focus:outline-none"
+                    />
+                  </label>
+                </div>
+
+                <div className="mt-4 flex flex-wrap items-center gap-4 border-t border-border pt-4 text-xs">
+                  <label className="flex items-center gap-2">
+                    <span className="text-muted-foreground">Chế độ:</span>
+                    <select
+                      value={draftConfig.executionMode}
+                      onChange={(e) =>
+                        setDraftConfig({
+                          ...draftConfig,
+                          executionMode: e.target.value as "PAPER" | "LIVE",
+                        })
+                      }
+                      className="rounded-lg border border-border bg-input px-3 py-1.5 text-foreground focus:border-primary focus:outline-none"
+                    >
+                      <option value="PAPER">PAPER (Giả lập an toàn)</option>
+                      <option value="LIVE">LIVE (Binance Futures Thật)</option>
+                    </select>
+                  </label>
+
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={draftConfig.autoTradeEnabled}
+                      onChange={(e) =>
+                        setDraftConfig({ ...draftConfig, autoTradeEnabled: e.target.checked })
+                      }
+                      className="h-4 w-4 accent-primary"
+                    />
+                    <span>Bật Tự động vào lệnh (Full-Auto)</span>
+                  </label>
+                </div>
+
+                <button
+                  onClick={() => void handleSaveConfig()}
+                  className="mt-5 w-full rounded-lg bg-gradient-gold py-2.5 text-xs font-bold text-primary-foreground shadow-gold transition hover:opacity-95"
+                >
+                  Lưu Cấu Hình Vốn & Bộ Lọc
+                </button>
+              </div>
+
+              {/* Két sắt DPAPI Binance API */}
+              <div className="rounded-xl border border-border bg-gradient-card p-6 shadow-card">
+                <div className="mb-1 flex items-center justify-between">
+                  <h3 className="flex items-center gap-2 text-sm font-bold text-primary">
+                    <Lock className="h-4 w-4" />
+                    Két sắt API Binance Futures (DPAPI)
+                  </h3>
+                  <span
+                    className={`text-xs font-semibold ${
+                      vault?.hasKeys ? "text-emerald-400" : "text-amber-400"
+                    }`}
+                  >
+                    {vault?.hasKeys ? `Đã mã hóa (${vault.maskedApiKey})` : "Chưa có khóa"}
+                  </span>
+                </div>
+                <p className="mb-5 text-xs text-muted-foreground">
+                  Khóa được mã hóa cục bộ bằng Windows DPAPI (`safeStorage`) trên chính máy PC này, không bao giờ gửi ra ngoài.
+                </p>
+
+                <div className="space-y-4 text-xs">
+                  <label className="block space-y-1.5">
+                    <span className="text-muted-foreground">Binance Futures API Key</span>
+                    <input
+                      type="text"
+                      value={apiKeyInput}
+                      onChange={(e) => setApiKeyInput(e.target.value)}
+                      placeholder="Nhập API Key..."
+                      className="w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground focus:border-primary focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="block space-y-1.5">
+                    <span className="text-muted-foreground">Binance Futures API Secret</span>
+                    <input
+                      type="password"
+                      value={apiSecretInput}
+                      onChange={(e) => setApiSecretInput(e.target.value)}
+                      placeholder="Nhập API Secret..."
+                      className="w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground focus:border-primary focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={testnetInput}
+                      onChange={(e) => setTestnetInput(e.target.checked)}
+                      className="h-4 w-4 accent-primary"
+                    />
+                    <span>Sử dụng Binance Futures Testnet</span>
+                  </label>
+
+                  <div className="flex gap-3 pt-2">
+                    <button
+                      onClick={() => void handleSaveVault()}
+                      className="flex-1 rounded-lg bg-gradient-gold py-2.5 font-bold text-primary-foreground shadow-gold transition hover:opacity-95"
+                    >
+                      Mã hóa & Lưu Khóa
+                    </button>
+                    {vault?.hasKeys && (
+                      <button
+                        onClick={() => void handleClearVault()}
+                        className="rounded-lg border border-rose-500/40 bg-transparent px-4 py-2.5 font-semibold text-rose-400 hover:border-rose-400"
+                      >
+                        Xóa khóa
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === "sectors" && (
+            <div className="space-y-6">
+              {/* Tổng quan Bộ lọc Siết Mã Rác (nền trong suốt, đổi màu chữ động) */}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+                <div className="rounded-xl border border-border bg-transparent p-4">
+                  <div className="text-xs text-muted-foreground">Tổng hợp đồng quét</div>
+                  <div className="mt-1 text-xl font-bold text-foreground">
+                    {market?.filterResult?.totalScanned ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-border bg-transparent p-4">
+                  <div className="text-xs text-muted-foreground">Mã sạch đạt chuẩn</div>
+                  <div className="mt-1 text-xl font-bold text-emerald-400">
+                    {market?.filterResult?.passedCount ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-border bg-transparent p-4">
+                  <div className="text-xs text-muted-foreground">Đã siết loại (Rác / Vol thấp)</div>
+                  <div className="mt-1 text-xl font-bold text-rose-400">
+                    {market?.filterResult?.rejectedCount ?? 0}
+                  </div>
+                  {market?.filterResult && (
+                    <div className="mt-1 text-[10px] text-muted-foreground">
+                      Vol thấp: {market.filterResult.rejectedReasons.lowLiquidity} • Hợp đồng:{" "}
+                      {market.filterResult.rejectedReasons.ineligibleContract} • Nhiễu:{" "}
+                      {market.filterResult.rejectedReasons.invalidOrNoisyPrice}
+                    </div>
+                  )}
+                </div>
+                <div className="rounded-xl border border-border bg-transparent p-4">
+                  <div className="text-xs text-muted-foreground">Số ngành đang hoạt động</div>
+                  <div className="mt-1 text-xl font-bold text-primary">
+                    {market?.filterResult?.sectors.length ?? 0}
+                  </div>
+                </div>
+              </div>
+
+              {/* Bảng Sức mạnh Dòng tiền Ngành */}
+              <div className="rounded-xl border border-border bg-transparent p-5">
+                <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-primary">
+                  Sức mạnh Dòng tiền Theo Ngành (24h)
+                </h3>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-border text-[11px] uppercase text-muted-foreground">
+                        <th className="py-2 pr-4">Ngành</th>
+                        <th className="py-2 pr-4 text-right">Số mã sạch</th>
+                        <th className="py-2 pr-4 text-right">Tổng Vol 24h</th>
+                        <th className="py-2 pr-4 text-right">Biến động TB</th>
+                        <th className="py-2">Mã dẫn dắt (Leader)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(market?.filterResult?.sectors ?? []).map((sec) => (
+                        <tr
+                          key={sec.sector}
+                          onClick={() => setSelectedSector(sec.sector === selectedSector ? "ALL" : sec.sector)}
+                          className="cursor-pointer border-b border-border/40 bg-transparent transition hover:bg-muted/20"
+                        >
+                          <td className="py-2.5 pr-4 font-semibold text-foreground">{sec.sector}</td>
+                          <td className="py-2.5 pr-4 text-right text-muted-foreground">{sec.assetCount}</td>
+                          <td className="py-2.5 pr-4 text-right font-mono text-primary">
+                            {formatUsdCompact(sec.totalQuoteVolume24h)}
+                          </td>
+                          <td
+                            className={`py-2.5 pr-4 text-right font-mono font-semibold ${
+                              sec.weightedChange24hPct >= 0 ? "text-emerald-400" : "text-rose-400"
+                            }`}
+                          >
+                            {sec.weightedChange24hPct >= 0 ? "+" : ""}
+                            {sec.weightedChange24hPct.toFixed(2)}%
+                          </td>
+                          <td className="py-2.5 font-mono text-sky-400">
+                            {sec.leaderSymbol}{" "}
+                            <span
+                              className={sec.leaderChange24hPct >= 0 ? "text-emerald-400" : "text-rose-400"}
+                            >
+                              ({sec.leaderChange24hPct >= 0 ? "+" : ""}
+                              {sec.leaderChange24hPct.toFixed(2)}%)
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Bộ lọc & Bảng Danh sách Mã Sạch */}
+              <div className="rounded-xl border border-border bg-transparent p-5">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-primary">
+                    Danh sách Mã Sạch Đang Theo Dõi
+                  </h3>
+                  <div className="flex items-center gap-2 text-xs">
+                    <select
+                      value={selectedSector}
+                      onChange={(e) => setSelectedSector(e.target.value)}
+                      className="rounded-lg border border-border bg-input px-3 py-1.5 text-foreground focus:border-primary focus:outline-none"
+                    >
+                      <option value="ALL">Tất cả ngành</option>
+                      {(market?.filterResult?.sectors ?? []).map((s) => (
+                        <option key={s.sector} value={s.sector}>
+                          {s.sector} ({s.assetCount})
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={searchSymbol}
+                      onChange={(e) => setSearchSymbol(e.target.value)}
+                      placeholder="Tìm mã (BTC, SOL...)"
+                      className="rounded-lg border border-border bg-input px-3 py-1.5 text-foreground focus:border-primary focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="max-h-96 overflow-y-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 bg-background">
+                      <tr className="border-b border-border text-[11px] uppercase text-muted-foreground">
+                        <th className="py-2 pr-3">Mã</th>
+                        <th className="py-2 pr-3">Ngành</th>
+                        <th className="py-2 pr-3 text-right">Giá</th>
+                        <th className="py-2 pr-3 text-right">24h %</th>
+                        <th className="py-2 pr-3 text-right">RS vs BTC</th>
+                        <th className="py-2 pr-3 text-right">Vol 24h</th>
+                        <th className="py-2 pr-3 text-right">OI (USD)</th>
+                        <th className="py-2 pr-3 text-right">Funding</th>
+                        <th className="py-2 pr-3 text-right">Mua CĐ 1H</th>
+                        <th className="py-2 text-right">Nến (1D/1H/5M)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(market?.filterResult?.cleanAssets ?? [])
+                        .filter((a) => selectedSector === "ALL" || a.sector === selectedSector)
+                        .filter((a) => a.symbol.includes(searchSymbol.trim().toUpperCase()))
+                        .map((asset) => {
+                          const cov = market?.candleCoverage[asset.symbol];
+                          const taker = asset.takerBuyPct1h;
+                          const live = livePrices[asset.symbol];
+                          const curPrice = live?.p ?? asset.lastPrice;
+                          const curChg = live?.c ?? asset.priceChangePercent;
+                          return (
+                            <tr
+                              key={asset.symbol}
+                              className="border-b border-border/40 bg-transparent hover:bg-muted/20"
+                            >
+                              <td className="py-2 pr-3 font-mono font-bold text-primary">{asset.symbol}</td>
+                              <td className="py-2 pr-3 text-[11px] text-muted-foreground">{asset.sector}</td>
+                              <td className="py-2 pr-3 text-right font-mono text-foreground">
+                                {curPrice}
+                              </td>
+                              <td
+                                className={`py-2 pr-3 text-right font-mono font-semibold ${
+                                  curChg >= 0 ? "text-emerald-400" : "text-rose-400"
+                                }`}
+                              >
+                                {curChg >= 0 ? "+" : ""}
+                                {curChg.toFixed(2)}%
+                              </td>
+                              <td
+                                className={`py-2 pr-3 text-right font-mono text-[11px] font-semibold ${
+                                  asset.rsVsBtc24h > 0
+                                    ? "text-emerald-400"
+                                    : asset.rsVsBtc24h < 0
+                                    ? "text-rose-400"
+                                    : "text-muted-foreground"
+                                }`}
+                              >
+                                {asset.rsVsBtc24h >= 0 ? "+" : ""}
+                                {asset.rsVsBtc24h.toFixed(2)}%
+                              </td>
+                              <td className="py-2 pr-3 text-right font-mono text-foreground">
+                                {formatUsdCompact(asset.quoteVolume24h)}
+                              </td>
+                              <td className="py-2 pr-3 text-right font-mono text-muted-foreground">
+                                {asset.openInterestUsd ? formatUsdCompact(asset.openInterestUsd) : "—"}
+                              </td>
+                              <td
+                                className={`py-2 pr-3 text-right font-mono text-[11px] ${
+                                  asset.fundingRatePct === null
+                                    ? "text-muted-foreground"
+                                    : asset.fundingRatePct >= 0.03
+                                    ? "text-amber-400"
+                                    : asset.fundingRatePct < 0
+                                    ? "text-sky-400"
+                                    : "text-foreground/80"
+                                }`}
+                              >
+                                {asset.fundingRatePct !== null
+                                  ? `${asset.fundingRatePct >= 0 ? "+" : ""}${asset.fundingRatePct.toFixed(4)}%`
+                                  : "—"}
+                              </td>
+                              <td
+                                className={`py-2 pr-3 text-right font-mono text-[11px] font-semibold ${
+                                  taker === null
+                                    ? "text-muted-foreground"
+                                    : taker >= 53
+                                    ? "text-emerald-400"
+                                    : taker <= 47
+                                    ? "text-rose-400"
+                                    : "text-foreground/80"
+                                }`}
+                              >
+                                {taker !== null ? `${taker.toFixed(1)}%` : "—"}
+                              </td>
+                              <td
+                                className={`py-2 text-right font-mono text-[11px] ${
+                                  cov?.ready ? "text-emerald-400" : "text-sky-400"
+                                }`}
+                              >
+                                {cov ? `${cov.d1} / ${cov.h1} / ${cov.m5}` : "0 / 0 / 0"}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === "forecast" && (
+            <div className="space-y-3.5">
+              {/* Thanh thống kê gọn nhẹ dành tối đa không gian cho Biểu đồ & Bảng xếp hạng */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-transparent px-4 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-6">
+                  <div>
+                    <span className="text-muted-foreground">Đã dự phóng: </span>
+                    <span className="font-mono font-bold text-foreground">{forecast?.evaluatedCount ?? 0}</span>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground">GOLDEN_TRIGGER: </span>
+                    <span className="font-mono font-bold text-emerald-400">
+                      {forecast?.goldenTriggerCount ?? 0}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground">PULLBACK: </span>
+                    <span className="font-mono font-bold text-amber-400">
+                      {forecast?.waitingPullbackCount ?? 0}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground">S-TIER (≥80đ): </span>
+                    <span className="font-mono font-bold text-primary">{forecast?.sTierCount ?? 0}</span>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setShowForecastCharts((v) => !v)}
+                  className="rounded border border-border bg-transparent px-2.5 py-1 text-[11px] font-medium text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                >
+                  {showForecastCharts ? "Thu gọn 3 biểu đồ" : "Hiện 3 biểu đồ"}
+                </button>
+              </div>
+
+              {/* 3 Biểu đồ Dự phóng xếp hàng ngang (1D | 1H | 5M) + Dòng nhận định AI Local */}
+              {showForecastCharts && (
+                <ForecastChartRow
+                  bundle={chartBundle}
+                  livePrice={chartBundle ? livePrices[chartBundle.symbol]?.p : undefined}
+                  aiVerdict={forecastAiVerdict}
+                />
+              )}
+
+              {/* Bảng Xếp hạng Kèo Vàng Dự phóng */}
+              <div className="rounded-xl border border-border bg-transparent p-4">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-primary">
+                      Xếp hạng Dự phóng ChronoFractal Đa khung (1D → 1H → 5M)
+                    </h3>
+                    <p className="mt-0.5 text-[11px] text-muted-foreground">
+                      Cập nhật lần cuối: {formatTime(forecast?.evaluatedAt ?? null)} • Tự động lưu lịch sử xuống SQLite
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3 text-xs">
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={forecastOnlyGolden}
+                        onChange={(e) => setForecastOnlyGolden(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-primary"
+                      />
+                      <span>Chỉ hiện Kèo Vàng (Trigger / Pullback)</span>
+                    </label>
+                    <select
+                      value={forecastBiasFilter}
+                      onChange={(e) => setForecastBiasFilter(e.target.value as "ALL" | "LONG" | "SHORT")}
+                      className="rounded-lg border border-border bg-input px-3 py-1.5 text-foreground focus:border-primary focus:outline-none"
+                    >
+                      <option value="ALL">Mọi hướng</option>
+                      <option value="LONG">Chỉ LONG</option>
+                      <option value="SHORT">Chỉ SHORT</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="max-h-[460px] overflow-y-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 bg-background">
+                      <tr className="border-b border-border text-[11px] uppercase text-muted-foreground">
+                        <th className="py-2 pr-3">Mã & Ngành</th>
+                        <th className="py-2 pr-3 text-center">Hạng</th>
+                        <th className="py-2 pr-3 text-center">1D / 1H / 5M</th>
+                        <th className="py-2 pr-3 text-right">Giá / Entry</th>
+                        <th className="py-2 pr-3 text-right">SL / TP1 / TP3</th>
+                        <th className="py-2 pr-3 text-right">R:R / Đòn bẩy</th>
+                        <th className="py-2 pr-3">Trạng thái Thời điểm Vàng</th>
+                        <th className="py-2 text-right">Duyệt 1-Click</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(forecast?.items ?? [])
+                        .filter(
+                          (it) =>
+                            !forecastOnlyGolden ||
+                            it.triggerState === "GOLDEN_TRIGGER" ||
+                            it.triggerState === "WAITING_PULLBACK"
+                        )
+                        .filter((it) => forecastBiasFilter === "ALL" || it.direction === forecastBiasFilter)
+                        .map((it) => {
+                          const tierColor =
+                            it.tier === "S-TIER"
+                              ? "text-primary"
+                              : it.tier === "A-TIER"
+                              ? "text-emerald-400"
+                              : it.tier === "WATCH"
+                              ? "text-sky-400"
+                              : "text-muted-foreground";
+
+                          const stateColor =
+                            it.triggerState === "GOLDEN_TRIGGER"
+                              ? "text-emerald-400"
+                              : it.triggerState === "WAITING_PULLBACK"
+                              ? "text-amber-400"
+                              : it.triggerState === "CHASE_BLOCKED"
+                              ? "text-rose-400"
+                              : "text-muted-foreground";
+
+                          return (
+                            <tr
+                              key={it.symbol}
+                              onClick={() => setSelectedSymbol(it.symbol)}
+                              className={`cursor-pointer border-b border-border/40 bg-transparent transition hover:bg-muted/20 ${
+                                selectedSymbol === it.symbol ? "bg-primary/10" : ""
+                              }`}
+                            >
+                              <td className="py-2.5 pr-3">
+                                <div className="font-mono font-bold text-primary">{it.symbol}</div>
+                                <div className="text-[10px] text-muted-foreground">{it.sector}</div>
+                              </td>
+                              <td className="py-2.5 pr-3 text-center">
+                                <div className={`font-bold ${tierColor}`}>{it.tier}</div>
+                                <div className="font-mono text-[11px] text-foreground">{it.score}đ</div>
+                              </td>
+                              <td className="py-2.5 pr-3 text-center font-mono text-[11px]">
+                                <span
+                                  className={
+                                    it.tf1d.bias === "LONG"
+                                      ? "text-emerald-400"
+                                      : it.tf1d.bias === "SHORT"
+                                      ? "text-rose-400"
+                                      : "text-muted-foreground"
+                                  }
+                                >
+                                  {it.tf1d.bias[0]}({it.tf1d.probability}%)
+                                </span>
+                                {" / "}
+                                <span
+                                  className={
+                                    it.tf1h.bias === "LONG"
+                                      ? "text-emerald-400"
+                                      : it.tf1h.bias === "SHORT"
+                                      ? "text-rose-400"
+                                      : "text-muted-foreground"
+                                  }
+                                >
+                                  {it.tf1h.bias[0]}({it.tf1h.probability}%)
+                                </span>
+                                {" / "}
+                                <span
+                                  className={
+                                    !it.tf5m
+                                      ? "text-muted-foreground"
+                                      : it.tf5m.bias === "LONG"
+                                      ? "text-emerald-400"
+                                      : it.tf5m.bias === "SHORT"
+                                      ? "text-rose-400"
+                                      : "text-muted-foreground"
+                                  }
+                                >
+                                  {it.tf5m ? `${it.tf5m.bias[0]}(${it.tf5m.probability}%)` : "—"}
+                                </span>
+                              </td>
+                              <td className="py-2.5 pr-3 text-right font-mono">
+                                <div className="text-foreground">
+                                  {livePrices[it.symbol]?.p ?? it.lastPrice}
+                                </div>
+                                <div className="text-[11px] text-sky-400">
+                                  E: {it.suggestedEntry} ({it.entryDriftPct}%)
+                                </div>
+                              </td>
+                              <td className="py-2.5 pr-3 text-right font-mono text-[11px]">
+                                <div className="text-rose-400">SL: {it.stopLoss}</div>
+                                <div className="text-emerald-400">
+                                  TP: {it.takeProfit1} → {it.takeProfit3}
+                                </div>
+                              </td>
+                              <td className="py-2.5 pr-3 text-right font-mono">
+                                <div className="text-primary">1 : {it.riskRewardRatio}</div>
+                                <div className="text-[11px] text-muted-foreground">
+                                  {it.optimalLeverage}x{" "}
+                                  {it.slDistancePct ? `(SL ${it.slDistancePct}%)` : ""}
+                                </div>
+                              </td>
+                              <td className="py-2.5 pr-3">
+                                <div className={`font-bold ${stateColor}`}>{it.triggerState}</div>
+                                <div className="text-[10px] text-muted-foreground">{it.triggerReason}</div>
+                              </td>
+                              <td className="py-2.5 text-right">
+                                {(it.triggerState === "GOLDEN_TRIGGER" ||
+                                  it.triggerState === "WAITING_PULLBACK") &&
+                                it.direction !== "NEUTRAL" ? (
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleQuickOrder(it);
+                                    }}
+                                    className="rounded border border-primary/50 bg-transparent px-2.5 py-1 text-[11px] font-bold text-primary transition hover:border-primary hover:bg-primary/10"
+                                  >
+                                    {it.triggerState === "GOLDEN_TRIGGER" ? "Vào Ngay" : "Đặt Limit"}
+                                  </button>
+                                ) : (
+                                  <span className="text-[10px] text-muted-foreground">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === "execution" && (
+            <div className="space-y-6">
+              {/* 4 Thẻ KPI Quản trị Rủi ro (nền trong suốt, đổi màu chữ động) */}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+                <div className="rounded-xl border border-border bg-transparent p-4">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Số dư khả dụng ({executionSnap?.mode ?? "PAPER"})</span>
+                    {executionSnap?.mode === "PAPER" && (
+                      <button
+                        onClick={() => void handleResetPaper()}
+                        className="text-[10px] text-sky-400 hover:underline"
+                      >
+                        Reset $10K
+                      </button>
+                    )}
+                  </div>
+                  <div className="mt-1 text-xl font-bold text-primary">
+                    ${(executionSnap?.availableBalanceUsdt ?? 10000).toLocaleString("en-US")}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-border bg-transparent p-4">
+                  <div className="text-xs text-muted-foreground">Đang đánh (Net PnL & Quy đổi VNĐ)</div>
+                  <div
+                    className={`mt-1 text-xl font-bold ${
+                      (executionSnap?.unrealizedPnlUsd ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"
+                    }`}
+                  >
+                    {(executionSnap?.unrealizedPnlUsd ?? 0) >= 0 ? "+" : ""}$
+                    {(executionSnap?.unrealizedPnlUsd ?? 0).toFixed(2)}
+                  </div>
+                  <div
+                    className={`mt-1 font-mono text-[11px] font-semibold ${
+                      (executionSnap?.unrealizedPnlVnd ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"
+                    }`}
+                  >
+                    {(executionSnap?.unrealizedPnlVnd ?? 0) >= 0 ? "+" : ""}
+                    {(executionSnap?.unrealizedPnlVnd ?? 0).toLocaleString("vi-VN")} ₫{" "}
+                    <span className="text-[10px] font-normal text-muted-foreground">
+                      (1 USDT = {(executionSnap?.usdtVndRate ?? 25500).toLocaleString("vi-VN")}₫)
+                    </span>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-border bg-transparent p-4">
+                  <div className="text-xs text-muted-foreground">Đã chốt ngày & Kill-Switch</div>
+                  <div
+                    className={`mt-1 text-xl font-bold ${
+                      executionSnap?.killSwitchActive
+                        ? "text-rose-400"
+                        : (executionSnap?.dailyRealizedPnlUsd ?? 0) >= 0
+                        ? "text-emerald-400"
+                        : "text-amber-400"
+                    }`}
+                  >
+                    {(executionSnap?.dailyRealizedPnlUsd ?? 0) >= 0 ? "+" : ""}$
+                    {executionSnap?.dailyRealizedPnlUsd ?? 0}
+                  </div>
+                  <div className="mt-1 text-[10px] text-muted-foreground">
+                    {executionSnap?.killSwitchActive
+                      ? "KILL-SWITCH ĐANG KHÓA LỆNH MỚI"
+                      : `Drawdown ngày: ${executionSnap?.dailyDrawdownPct ?? 0}% / ${config?.dailyMaxDrawdownPct ?? 6}%`}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-border bg-transparent p-4">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Vị thế & Winrate</span>
+                    <button
+                      onClick={() => void handleToggleAutoTrade()}
+                      className={`text-[10px] font-bold ${
+                        config?.autoTradeEnabled ? "text-emerald-400" : "text-amber-400"
+                      }`}
+                    >
+                      {config?.autoTradeEnabled ? "AUTO: ON" : "AUTO: OFF"}
+                    </button>
+                  </div>
+                  <div className="mt-1 text-xl font-bold text-sky-400">
+                    {(executionSnap?.activeCount ?? 0) + (executionSnap?.pendingCount ?? 0)} /{" "}
+                    {executionSnap?.maxOpenPositions ?? 5}{" "}
+                    <span className="text-sm text-emerald-400">({executionSnap?.winRatePct ?? 0}% Win)</span>
+                  </div>
+                  <div className="mt-1 text-[10px] text-muted-foreground">
+                    Đang chạy: {executionSnap?.activeCount ?? 0} • Đã chốt: {executionSnap?.totalClosedTrades ?? 0}
+                  </div>
+                </div>
+              </div>
+
+              {/* Bảng Vị thế Đang mở & Lệnh chờ */}
+              <div className="rounded-xl border border-border bg-transparent p-4">
+                <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-primary">
+                  Vị thế Đang mở & Lệnh chờ (ACTIVE / PENDING) — Nhấn vào lệnh để theo dõi 3 biểu đồ dự phóng
+                </h3>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-border text-[11px] uppercase text-muted-foreground">
+                        <th className="py-2 pr-3">Mã / Hướng</th>
+                        <th className="py-2 pr-3">Trạng thái</th>
+                        <th className="py-2 pr-3 text-right">Entry / SL / TP</th>
+                        <th className="py-2 pr-3 text-right">Khối lượng / Đòn bẩy</th>
+                        <th className="py-2 pr-3 text-right">PnL (USDT)</th>
+                        <th className="py-2 text-right">Thao tác</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(executionSnap?.openOrders ?? []).length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="py-6 text-center text-muted-foreground">
+                            Chưa có vị thế đang mở. Bạn có thể bấm "Vào Ngay" / "Đặt Limit" ở tab Kèo Vàng Dự phóng hoặc bật Full-Auto trong Cấu hình.
+                          </td>
+                        </tr>
+                      ) : (
+                        (executionSnap?.openOrders ?? []).map((o, idx) => {
+                          let liqPriceText = "";
+                          let entryFeeText = "";
+                          try {
+                            const m = JSON.parse(o.metaJson) as { liqPrice?: number; entryFeeUsd?: number };
+                            if (m.liqPrice) liqPriceText = `Liq: ${m.liqPrice}`;
+                            if (m.entryFeeUsd !== undefined) entryFeeText = `Phí mở: $${m.entryFeeUsd.toFixed(2)}`;
+                          } catch {
+                            // ignore
+                          }
+                          return (
+                          <tr
+                            key={o.clientOrderId}
+                            onClick={() => setSelectedOrderSymbol(o.symbol)}
+                            className={`cursor-pointer border-b border-border/40 bg-transparent transition hover:bg-muted/20 ${
+                              selectedOrderSymbol === o.symbol ? "bg-primary/10" : ""
+                            }`}
+                          >
+                            <td className="py-2 pr-3">
+                              <div>
+                                <span className="mr-1.5 font-mono text-[10px] text-muted-foreground">
+                                  #{idx + 1}
+                                </span>
+                                <span className="font-mono font-bold text-primary">{o.symbol}</span>{" "}
+                                <span
+                                  className={`font-bold ${
+                                    o.side === "LONG" ? "text-emerald-400" : "text-rose-400"
+                                  }`}
+                                >
+                                  {o.side}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-muted-foreground">
+                                Mở lúc: {formatTime(o.createdAt)}{" "}
+                                {liqPriceText ? `• ${liqPriceText}` : ""}{" "}
+                                {entryFeeText ? `• ${entryFeeText}` : ""}
+                              </div>
+                            </td>
+                            <td className="py-2 pr-3 font-mono text-[11px] text-sky-400">
+                              {o.status} ({o.mode})
+                            </td>
+                            <td className="py-2 pr-3 text-right font-mono text-[11px]">
+                              <div>E: {o.entryPrice}</div>
+                              <div className="text-rose-400">SL: {o.slPrice}</div>
+                              <div className="text-emerald-400">TP: {o.tpPrice}</div>
+                            </td>
+                            <td className="py-2 pr-3 text-right font-mono">
+                              <div>{o.qty}</div>
+                              <div className="text-[11px] text-muted-foreground">
+                                {o.leverage}x (Risk {o.riskPct}%)
+                              </div>
+                            </td>
+                            <td
+                              className={`py-2 pr-3 text-right font-mono font-bold ${
+                                o.pnl >= 0 ? "text-emerald-400" : "text-rose-400"
+                              }`}
+                            >
+                              {o.pnl >= 0 ? "+" : ""}${o.pnl.toFixed(2)}
+                            </td>
+                            <td className="py-2 text-right">
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleCloseOrder(o.clientOrderId);
+                                }}
+                                className="rounded border border-rose-500/50 bg-transparent px-2.5 py-1 text-[11px] font-semibold text-rose-400 hover:border-rose-400"
+                              >
+                                {o.status === "PENDING" ? "Hủy lệnh" : "Đóng lệnh"}
+                              </button>
+                            </td>
+                          </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* 3 Biểu đồ Dự phóng realtime + Dòng nhận định AI Local cho Lệnh đang giữ */}
+              {(executionSnap?.openOrders ?? []).length > 0 && (
+                <ForecastChartRow
+                  bundle={orderChartBundle}
+                  livePrice={orderChartBundle ? livePrices[orderChartBundle.symbol]?.p : undefined}
+                  aiVerdict={orderAiVerdict}
+                />
+              )}
+
+              {/* Lịch sử Lệnh Đã đóng */}
+              <div className="rounded-xl border border-border bg-transparent p-5">
+                <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-primary">
+                  Nhật ký Lịch sử Giao dịch (CLOSED / CANCELLED)
+                </h3>
+                <div className="max-h-64 overflow-y-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-border text-[11px] uppercase text-muted-foreground">
+                        <th className="py-2 pr-3">Thời gian</th>
+                        <th className="py-2 pr-3">Mã / Hướng</th>
+                        <th className="py-2 pr-3">Trạng thái</th>
+                        <th className="py-2 pr-3 text-right">Entry</th>
+                        <th className="py-2 text-right">PnL (USDT)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(executionSnap?.closedOrders ?? []).map((o) => (
+                        <tr key={o.clientOrderId} className="border-b border-border/40 bg-transparent">
+                          <td className="py-2 pr-3 font-mono text-[11px] text-muted-foreground">
+                            {formatTime(o.updatedAt)}
+                          </td>
+                          <td className="py-2 pr-3 font-mono">
+                            <span className="font-bold text-primary">{o.symbol}</span>{" "}
+                            <span className={o.side === "LONG" ? "text-emerald-400" : "text-rose-400"}>
+                              {o.side}
+                            </span>
+                          </td>
+                          <td className="py-2 pr-3 text-[11px] text-muted-foreground">{o.status}</td>
+                          <td className="py-2 pr-3 text-right font-mono">{o.entryPrice}</td>
+                          <td
+                            className={`py-2 text-right font-mono font-bold ${
+                              o.pnl > 0
+                                ? "text-emerald-400"
+                                : o.pnl < 0
+                                ? "text-rose-400"
+                                : "text-muted-foreground"
+                            }`}
+                          >
+                            {o.pnl >= 0 ? "+" : ""}${o.pnl.toFixed(2)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* Khung Chat Trợ lý AI Local MrTung Brain */}
+      <MrTungBrainDrawer
+        open={brainOpen}
+        onClose={() => setBrainOpen(false)}
+        context={{
+          forecastItems: forecast?.items ?? [],
+          market: market?.filterResult ?? null,
+          execution: executionSnap,
+          livePrices,
+          selectedSymbol: activeTab === "execution" ? selectedOrderSymbol : selectedSymbol,
+        }}
+      />
+    </div>
+  );
+}

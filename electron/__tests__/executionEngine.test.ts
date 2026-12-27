@@ -1,0 +1,258 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { CircuitBreaker } from "../core/circuitBreaker";
+import { ExecutionEngine, quantizeByStep } from "../execution/executionEngine";
+import { DEFAULT_ENGINE_CONFIG, LocalDatabase } from "../storage/sqlite";
+
+describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / Kill-Switch)", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  function setupEngine() {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tradedna-exec-"));
+    tempDirs.push(tmpDir);
+    const db = new LocalDatabase(path.join(tmpDir, "exec.sqlite"));
+    const breaker = new CircuitBreaker({ name: "TEST_TRADE" });
+    const engine = new ExecutionEngine(db, breaker);
+    return { db, engine };
+  }
+
+  it("Tính đúng khối lượng theo 2% rủi ro, chặn trùng mã và giới hạn tối đa 5 lệnh", async () => {
+    const { db, engine } = setupEngine();
+    try {
+      const cfg = { ...DEFAULT_ENGINE_CONFIG, riskPct: 2, maxOpenPositions: 5 };
+
+      // Balance = $10,000, Risk = 2% ($200). Entry = 100, SL = 95 (dist = 5) => qty = 40
+      const order1 = await engine.placeOrder(
+        {
+          symbol: "SOLUSDT",
+          side: "LONG",
+          entryPrice: 100,
+          slPrice: 95,
+          tpPrice: 115,
+          leverage: 10,
+          orderType: "MARKET",
+        },
+        cfg
+      );
+      expect(order1.qty).toBe(40);
+      expect(order1.status).toBe("ACTIVE");
+
+      // Chống trùng mã
+      await expect(
+        engine.placeOrder(
+          {
+            symbol: "SOLUSDT",
+            side: "LONG",
+            entryPrice: 100,
+            slPrice: 95,
+            tpPrice: 115,
+            leverage: 10,
+            orderType: "MARKET",
+          },
+          cfg
+        )
+      ).rejects.toThrow("đã có vị thế");
+
+      // Mở thêm 4 mã khác cho đủ trần 5 lệnh
+      for (const sym of ["ETHUSDT", "BNBUSDT", "AVAXUSDT", "LINKUSDT"]) {
+        await engine.placeOrder(
+          {
+            symbol: sym,
+            side: "LONG",
+            entryPrice: 100,
+            slPrice: 96,
+            tpPrice: 112,
+            leverage: 10,
+            orderType: "MARKET",
+          },
+          cfg
+        );
+      }
+
+      // Lệnh thứ 6 phải bị chặn
+      await expect(
+        engine.placeOrder(
+          {
+            symbol: "BTCUSDT",
+            side: "LONG",
+            entryPrice: 50000,
+            slPrice: 48000,
+            tpPrice: 55000,
+            leverage: 10,
+            orderType: "MARKET",
+          },
+          cfg
+        )
+      ).rejects.toThrow("giới hạn 5 lệnh");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("Kích hoạt Kill-Switch khi lỗ ngày chạm ngưỡng và tự đóng TP ở chế độ PAPER", async () => {
+    const { db, engine } = setupEngine();
+    try {
+      const cfg = { ...DEFAULT_ENGINE_CONFIG, riskPct: 5, dailyMaxDrawdownPct: 5 };
+
+      const order = await engine.placeOrder(
+        {
+          symbol: "ETHUSDT",
+          side: "LONG",
+          entryPrice: 2000,
+          slPrice: 1900,
+          tpPrice: 2200,
+          leverage: 10,
+          orderType: "MARKET",
+        },
+        cfg
+      );
+
+      // Giả lập giá rớt chạm SL -> processCycle tự đóng và trừ tiền PAPER
+      const priceMap = new Map<string, number>([["ETHUSDT", 1890]]);
+      const snap = await engine.processCycle({ priceMap, forecast: null, config: cfg });
+
+      expect(snap.activeCount).toBe(0);
+      expect(snap.dailyRealizedPnlUsd).toBeLessThan(0);
+      expect(snap.killSwitchActive).toBe(true);
+
+      // Khi Kill-Switch đang bật, cấm mở lệnh mới
+      await expect(
+        engine.placeOrder(
+          {
+            symbol: "SOLUSDT",
+            side: "LONG",
+            entryPrice: 100,
+            slPrice: 95,
+            tpPrice: 110,
+            leverage: 10,
+            orderType: "MARKET",
+          },
+          cfg
+        )
+      ).rejects.toThrow("Kill-Switch");
+
+      expect(order.clientOrderId).toContain("TDNA_ETHUSDT");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("quantizeByStep làm tròn chuẩn theo stepSize/tickSize Binance Futures", () => {
+    expect(quantizeByStep(12.3456, 0.01, 0.01)).toBe(12.34);
+    expect(quantizeByStep(0.12345, 0.001, 0.001)).toBe(0.123);
+    expect(quantizeByStep(0.0004, 0.001, 0.001)).toBe(0);
+    expect(quantizeByStep(98765.43, 0.1, 0)).toBe(98765.4);
+  });
+
+  it("Unrealized PnL tại giây mở lệnh bằng $0.00 (khớp sàn Binance, không âm giả)", async () => {
+    const { db, engine } = setupEngine();
+    try {
+      const cfg = { ...DEFAULT_ENGINE_CONFIG };
+      const order = await engine.placeOrder(
+        {
+          symbol: "BTCUSDT",
+          side: "SHORT",
+          entryPrice: 50000,
+          slPrice: 52000,
+          tpPrice: 46000,
+          leverage: 10,
+          orderType: "MARKET",
+        },
+        cfg
+      );
+      const snap = await engine.processCycle({
+        priceMap: new Map([["BTCUSDT", 50000]]),
+        forecast: null,
+        config: cfg,
+        persistActivePnl: false,
+      });
+      expect(snap.openOrders[0].clientOrderId).toBe(order.clientOrderId);
+      expect(snap.openOrders[0].pnl).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("reconcileLiveState đồng bộ 2 chiều với sàn Binance (SL/TP trên sàn, hủy lệnh thừa, nhập vị thế ngoài)", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tradedna-live-"));
+    tempDirs.push(tmpDir);
+    const db = new LocalDatabase(path.join(tmpDir, "live.sqlite"));
+    const breaker = new CircuitBreaker({ name: "TEST_LIVE" });
+
+    let cancelledSymbol = "";
+    const mockClient = {
+      fetchUsdtAvailableBalance: async () => 5000,
+      ensureIsolatedAndLeverage: async () => {},
+      placeOrderWithSlTp: async () => ({
+        exchangeOrderId: "EX_1001",
+        filledPrice: 100,
+        filledQty: 10,
+      }),
+      fetchOpenPositionsRisk: async () => [
+        // Vị thế SOLUSDT đã đóng trên sàn (không còn trong positionRisk),
+        // nhưng có vị thế ETHUSDT mở ngoài sàn!
+        {
+          symbol: "ETHUSDT",
+          positionAmt: 2,
+          entryPrice: 2500,
+          markPrice: 2550,
+          unRealizedProfit: 100,
+          liquidationPrice: 2250,
+          leverage: 10,
+        },
+      ],
+      fetchOpenOrders: async () => [],
+      cancelAllOpenOrders: async (_creds: unknown, symbol: string) => {
+        cancelledSymbol = symbol;
+      },
+      fetchRecentNetIncome: async () => 145.5,
+    };
+
+    const engine = new ExecutionEngine(db, breaker, mockClient as never);
+    try {
+      const liveCfg = { ...DEFAULT_ENGINE_CONFIG, executionMode: "LIVE" as const };
+      engine.setCredentials({ apiKey: "k", apiSecret: "s", testnet: true });
+      await engine.refreshLiveBalanceIfNeeded(liveCfg);
+
+      // Mở lệnh SOLUSDT LIVE trên App
+      const ord = await engine.placeOrder(
+        {
+          symbol: "SOLUSDT",
+          side: "LONG",
+          entryPrice: 100,
+          slPrice: 95,
+          tpPrice: 115,
+          leverage: 10,
+          orderType: "MARKET",
+        },
+        liveCfg
+      );
+      expect(ord.status).toBe("ACTIVE");
+
+      // Sàn báo SOLUSDT đã đóng + có ETHUSDT mở ngoài sàn
+      const reconciled = await engine.reconcileLiveState(liveCfg);
+      expect(reconciled).not.toBeNull();
+      expect(cancelledSymbol).toBe("SOLUSDT");
+
+      // SOLUSDT phải chuyển sang CLOSED với đúng PnL 145.5 từ sàn
+      const closedSol = reconciled!.closedOrders.find((o) => o.clientOrderId === ord.clientOrderId);
+      expect(closedSol?.status).toBe("CLOSED");
+      expect(closedSol?.pnl).toBe(145.5);
+
+      // ETHUSDT mở ngoài sàn phải được nhập vào App
+      const adoptedEth = reconciled!.openOrders.find((o) => o.symbol === "ETHUSDT");
+      expect(adoptedEth?.status).toBe("ACTIVE");
+      expect(adoptedEth?.pnl).toBe(100);
+    } finally {
+      db.close();
+    }
+  });
+});

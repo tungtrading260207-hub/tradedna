@@ -1,0 +1,95 @@
+import { describe, expect, it } from "vitest";
+import { askMrTungBrain, type BrainFullContext } from "../../src/core/mrtungBrainChat";
+
+describe("MrTung Brain Chat Local", () => {
+  const sampleCtx: BrainFullContext = {
+    forecastItems: [
+      {
+        symbol: "BTWUSDT",
+        sector: "EMERGING / OTHER",
+        tier: "S-TIER",
+        score: 84,
+        direction: "SHORT",
+        triggerState: "GOLDEN_TRIGGER",
+        triggerReason: "Đồng pha SHORT 1D + 1H + 5M tại vùng Entry",
+        lastPrice: 0.6894,
+        suggestedEntry: 0.69,
+        stopLoss: 0.74,
+        takeProfit1: 0.66,
+        takeProfit3: 0.62,
+        riskRewardRatio: 1.5,
+        effectiveRRAtCurrentPrice: 1.5,
+        entryDriftPct: 0.1,
+        slDistancePct: 7.1,
+        optimalLeverage: 7,
+        tf1d: { bias: "SHORT", probability: 55, expectedReturnPct: -4.8 },
+        tf1h: { bias: "SHORT", probability: 63, expectedReturnPct: -9.7 },
+        tf5m: { bias: "SHORT", probability: 60, expectedReturnPct: -2.6 },
+        fundingRatePct: 0.01,
+        takerBuyPct1h: 44,
+        rsVsBtc24h: -2.1,
+      },
+    ],
+    market: null,
+    execution: {
+      mode: "PAPER",
+      autoTradeEnabled: false,
+      availableBalanceUsdt: 10000,
+      dailyRealizedPnlUsd: 4.5,
+      dailyDrawdownPct: 0,
+      killSwitchActive: false,
+      maxOpenPositions: 5,
+      winRatePct: 100,
+      openOrders: [
+        {
+          symbol: "BTWUSDT",
+          side: "SHORT",
+          status: "ACTIVE",
+          entryPrice: 0.6902,
+          slPrice: 0.7447,
+          tpPrice: 0.6224,
+          qty: 3669.7,
+          leverage: 7,
+          pnl: 2.94,
+        },
+      ],
+    },
+    livePrices: { BTWUSDT: { p: 0.6894, c: -3.2 } },
+    selectedSymbol: "BTWUSDT",
+    lastDiscussedSymbol: null,
+  };
+
+  it("Trả lời đúng Top Kèo Vàng hiện có", () => {
+    const res = askMrTungBrain("Kèo nào ngon nhất lúc này?", sampleCtx);
+    expect(res.intent).toBe("TOP_GOLDEN");
+    expect(res.text).toContain("BTWUSDT");
+    expect(res.text).toContain("SHORT");
+  });
+
+  it("Nhận diện mã coin trong câu hỏi tiếng Việt tự nhiên và phân tích đa khung", () => {
+    const res = askMrTungBrain("Phân tích giúp tao con btw thế nào", sampleCtx);
+    expect(res.intent).toBe("SYMBOL_DEEP_ANALYSIS");
+    expect(res.resolvedSymbol).toBe("BTWUSDT");
+    expect(res.text).toContain("84/100");
+  });
+
+  it("Kiểm tra chính xác trạng thái các lệnh đang mở", () => {
+    const res = askMrTungBrain("Kiểm tra các lệnh đang mở", sampleCtx);
+    expect(res.intent).toBe("EXECUTION_STATUS");
+    expect(res.text).toContain("BTWUSDT");
+    expect(res.text).toContain("+$2.94");
+    expect(res.followUpSuggestions.length).toBeGreaterThan(0);
+  });
+
+  it("Đào sâu mạch hội thoại Level 2 và Level 3 theo ngữ cảnh Lyly", () => {
+    const ctxFollow: BrainFullContext = { ...sampleCtx, lastDiscussedSymbol: "BTWUSDT" };
+    const deep = askMrTungBrain("Giải thích sâu dòng tiền và funding con này", ctxFollow);
+    expect(deep.intent).toBe("SYMBOL_DEEP_DIVE_LEVEL2");
+    expect(deep.text).toContain("BTWUSDT");
+
+    const tactical = askMrTungBrain("Cách chốt lời và dời SL thế nào?", ctxFollow);
+    expect(tactical.intent).toBe("SYMBOL_TACTICAL_LEVEL3");
+    expect(tactical.text).toContain("TP1");
+    expect(tactical.text).toContain("TP3");
+  });
+});
