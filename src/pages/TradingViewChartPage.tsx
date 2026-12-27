@@ -146,7 +146,6 @@ export const TradingViewChartPage: React.FC<TradingViewChartPageProps> = ({
           calendar: false,
           studies: [
             "BB@tv-basicstudies",
-            "Volume@tv-basicstudies",
             "RSI@tv-basicstudies",
           ],
           container_id: containerId,
@@ -171,9 +170,9 @@ export const TradingViewChartPage: React.FC<TradingViewChartPageProps> = ({
   }, [tvSymbol, interval, reloadNonce, containerId]);
 
   return (
-    <div className="flex h-[calc(100vh-118px)] min-h-[620px] flex-col gap-3">
-      {/* Thanh điều khiển TradingView gọn phía trên */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-transparent px-3.5 py-2.5">
+    <div className="flex h-[calc(100vh-112px)] min-h-[640px] flex-col gap-2">
+      {/* Thanh điều khiển TradingView gọn 1 dòng */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-transparent px-3 py-2">
         <div className="flex flex-wrap items-center gap-2">
           <form
             onSubmit={(e) => {
@@ -186,8 +185,8 @@ export const TradingViewChartPage: React.FC<TradingViewChartPageProps> = ({
               list="tv-all-symbols"
               value={symbolInput}
               onChange={(e) => setSymbolInput(e.target.value.toUpperCase())}
-              placeholder="Gõ mã (VD: BTCUSDT)..."
-              className="w-36 rounded-lg border border-border bg-input px-3 py-1.5 font-mono text-xs font-bold text-primary focus:border-primary focus:outline-none"
+              placeholder="Gõ mã..."
+              className="w-28 rounded-lg border border-border bg-input px-2.5 py-1 font-mono text-xs font-bold text-primary focus:border-primary focus:outline-none"
             />
             <datalist id="tv-all-symbols">
               {tradableSymbols.map((s) => (
@@ -196,18 +195,18 @@ export const TradingViewChartPage: React.FC<TradingViewChartPageProps> = ({
             </datalist>
             <button
               type="submit"
-              className="rounded-lg bg-gradient-gold px-3 py-1.5 text-xs font-bold text-primary-foreground transition hover:opacity-90"
+              className="rounded-lg bg-gradient-gold px-2.5 py-1 text-xs font-bold text-primary-foreground transition hover:opacity-90"
             >
-              Mở Biểu đồ
+              Mở
             </button>
           </form>
 
           {/* Chế độ Hợp đồng Perpetual (.P) hoặc Spot */}
-          <div className="flex items-center gap-1 rounded-lg border border-border p-0.5 font-mono text-[11px]">
+          <div className="flex items-center gap-0.5 rounded-lg border border-border p-0.5 font-mono text-[10px]">
             <button
               type="button"
               onClick={() => setMarketType("PERP")}
-              className={`rounded px-2 py-1 font-bold transition ${
+              className={`rounded px-2 py-0.5 font-bold transition ${
                 marketType === "PERP" ? "bg-primary/20 text-primary" : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -216,7 +215,7 @@ export const TradingViewChartPage: React.FC<TradingViewChartPageProps> = ({
             <button
               type="button"
               onClick={() => setMarketType("SPOT")}
-              className={`rounded px-2 py-1 font-bold transition ${
+              className={`rounded px-2 py-0.5 font-bold transition ${
                 marketType === "SPOT" ? "bg-primary/20 text-primary" : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -225,13 +224,13 @@ export const TradingViewChartPage: React.FC<TradingViewChartPageProps> = ({
           </div>
 
           {/* Khung thời gian nhanh */}
-          <div className="flex items-center gap-1 rounded-lg border border-border p-0.5 font-mono text-[11px]">
+          <div className="flex items-center gap-0.5 rounded-lg border border-border p-0.5 font-mono text-[10px]">
             {TV_INTERVALS.map((tf) => (
               <button
                 key={tf.value}
                 type="button"
                 onClick={() => setInterval(tf.value)}
-                className={`rounded px-2 py-1 font-bold transition ${
+                className={`rounded px-2 py-0.5 font-bold transition ${
                   interval === tf.value
                     ? "bg-primary/20 text-primary"
                     : "text-muted-foreground hover:text-foreground"
@@ -245,13 +244,13 @@ export const TradingViewChartPage: React.FC<TradingViewChartPageProps> = ({
           {/* Chọn nhanh mã đang có lệnh mở */}
           {openSymbols.length > 0 && (
             <div className="flex flex-wrap items-center gap-1 text-[10px]">
-              <span className="text-muted-foreground">Đang đánh:</span>
-              {openSymbols.slice(0, 6).map((sym) => (
+              <span className="text-muted-foreground">Mở:</span>
+              {openSymbols.slice(0, 5).map((sym) => (
                 <button
                   key={`tv-open-${sym}`}
                   type="button"
                   onClick={() => applySymbol(sym)}
-                  className={`rounded border px-2 py-0.5 font-mono font-bold transition ${
+                  className={`rounded border px-1.5 py-0.5 font-mono font-bold transition ${
                     activeSymbol === sym
                       ? "border-primary text-primary"
                       : "border-border text-sky-400 hover:border-primary/60"
@@ -264,16 +263,12 @@ export const TradingViewChartPage: React.FC<TradingViewChartPageProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-3 font-mono text-[11px]">
-          <span className="text-muted-foreground">
-            Chỉ báo sẵn: <span className="text-sky-400">BB</span> • <span className="text-emerald-400">VOL</span> •{" "}
-            <span className="text-amber-400">RSI</span>
-          </span>
+        <div className="flex items-center gap-2 font-mono text-[10px]">
           <span className="text-muted-foreground">{tvSymbol}</span>
           <button
             type="button"
             onClick={() => setReloadNonce((n) => n + 1)}
-            className="flex items-center gap-1 rounded-lg border border-border px-2.5 py-1 text-foreground transition hover:border-primary hover:text-primary"
+            className="flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-foreground transition hover:border-primary hover:text-primary"
           >
             <RefreshCw className="h-3 w-3" />
             <span>Làm mới</span>

@@ -328,6 +328,13 @@ export default function App() {
   const [singleAnalysis, setSingleAnalysis] = useState<SingleAssetAnalysisBundle | null>(null);
   const [tradableSymbols, setTradableSymbols] = useState<string[]>([]);
   const [singleLoading, setSingleLoading] = useState(false);
+  const [tvMounted, setTvMounted] = useState(false);
+
+  useEffect(() => {
+    if (activeTab === "tradingview" && !tvMounted) {
+      setTvMounted(true);
+    }
+  }, [activeTab, tvMounted]);
   const [forecastOnlyGolden, setForecastOnlyGolden] = useState(false);
   const [forecastBiasFilter, setForecastBiasFilter] = useState<"ALL" | "LONG" | "SHORT">("ALL");
   const [selectedSector, setSelectedSector] = useState<string>("ALL");
@@ -1740,16 +1747,18 @@ export default function App() {
             />
           )}
 
-          {activeTab === "tradingview" && (
-            <TradingViewChartPage
-              tradableSymbols={tradableSymbols}
-              openSymbols={
-                executionSnap
-                  ? Array.from(new Set(executionSnap.openOrders.map((o) => o.symbol)))
-                  : []
-              }
-              defaultSymbol={singleAnalysis?.symbol ?? "BTCUSDT"}
-            />
+          {tvMounted && (
+            <div className={activeTab === "tradingview" ? "block" : "hidden"}>
+              <TradingViewChartPage
+                tradableSymbols={tradableSymbols}
+                openSymbols={
+                  executionSnap
+                    ? Array.from(new Set(executionSnap.openOrders.map((o) => o.symbol)))
+                    : []
+                }
+                defaultSymbol={singleAnalysis?.symbol ?? "BTCUSDT"}
+              />
+            </div>
           )}
 
           {activeTab === "execution" && (
