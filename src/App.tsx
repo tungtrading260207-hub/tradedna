@@ -1685,6 +1685,22 @@ export default function App() {
               riskPct={config?.riskPct ?? 2}
               executionMode={executionSnap?.mode ?? config?.executionMode ?? "PAPER"}
               autoTradeEnabled={Boolean(config?.autoTradeEnabled)}
+              activePositions={
+                executionSnap && singleAnalysis
+                  ? executionSnap.openOrders
+                      .filter((o) => o.symbol === singleAnalysis.symbol)
+                      .map((o) => ({
+                        side: o.side,
+                        status: o.status,
+                        entryPrice: o.entryPrice,
+                        slPrice: o.slPrice,
+                        tpPrice: o.tpPrice,
+                        qty: o.qty,
+                        leverage: o.leverage,
+                        pnl: o.pnl,
+                      }))
+                  : []
+              }
               loading={singleLoading}
               onChangeFocus={async (symbol, interval) => {
                 const api = window.desktopApi;

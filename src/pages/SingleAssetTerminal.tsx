@@ -1,6 +1,17 @@
 import React, { useEffect, useMemo, useState } from "react";
 import type { SingleAssetAnalysisBundle, SingleAssetInterval } from "../../electron/forecast/singleAssetAnalyzer";
 
+interface ActivePositionPreview {
+  side: "LONG" | "SHORT";
+  status: "PENDING" | "ACTIVE" | "CLOSED" | "CANCELLED";
+  entryPrice: number;
+  slPrice: number;
+  tpPrice: number;
+  qty: number;
+  leverage: number;
+  pnl: number;
+}
+
 interface SingleAssetTerminalProps {
   bundle: SingleAssetAnalysisBundle | null;
   tradableSymbols: string[];
@@ -10,6 +21,7 @@ interface SingleAssetTerminalProps {
   riskPct: number;
   executionMode: "PAPER" | "LIVE";
   autoTradeEnabled: boolean;
+  activePositions?: ActivePositionPreview[];
   loading: boolean;
   onChangeFocus: (symbol: string, interval: SingleAssetInterval) => void;
   onPlaceManualOrder: (payload: {
@@ -67,6 +79,7 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
   riskPct,
   executionMode,
   autoTradeEnabled,
+  activePositions = [],
   loading,
   onChangeFocus,
   onPlaceManualOrder,
@@ -83,6 +96,7 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
   const [useTp, setUseTp] = useState<boolean>(true);
   const [slInput, setSlInput] = useState<string>("");
   const [tpInput, setTpInput] = useState<string>("");
+  const [formHint, setFormHint] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   // Crosshair state cho 4 biểu đồ
@@ -113,15 +127,38 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
     const slLossUsd = slVal > 0 && qtyVal > 0 ? Math.abs(effectiveEntry - slVal) * qtyVal : 0;
     const tpProfitUsd = tpVal > 0 && qtyVal > 0 ? Math.abs(tpVal - effectiveEntry) * qtyVal : 0;
     const rr = slLossUsd > 0 && tpProfitUsd > 0 ? tpProfitUsd / slLossUsd : 0;
-    const isLongSide = slVal > 0 ? effectiveEntry > slVal : tpVal > 0 ? tpVal > effectiveEntry : true;
-    const liqEst =
-      effectiveEntry > 0 && leverage > 0
-        ? isLongSide
-          ? effectiveEntry * (1 - 1 / leverage + 0.005)
-          : effectiveEntry * (1 + 1 / leverage - 0.005)
-        : 0;
-    const liqInsideSl =
-      slVal > 0 && liqEst > 0 && (isLongSide ? liqEst >= slVal : liqEst <= slVal);
+    const liqLong =
+      effectiveEntry > 0 && leverage > 0 ? effectiveEntry * (1 - 1 / leverage + 0.005) : 0;
+    const liqShort =
+      effectiveEntry > 0 && leverage > 0 ? effectiveEntry * (1 + 1 / leverage - 0.005) : 0;
+
+    // Xác định hướng suy diễn từ SL/TP nếu người dùng đã nhập
+    const inferredSide: "LONG" | "SHORT" | null =
+      slVal > 0
+        ? slVal < effectiveEntry
+          ? "LONG"
+          : "SHORT"
+        : tpVal > 0
+        ? tpVal > effectiveEntry
+          ? "LONG"
+          : "SHORT"
+        : null;
+
+    // Kiểm tra hợp lệ logic SL/TP cho từng chiều riêng biệt
+    const longInvalid =
+      (slVal > 0 && slVal >= effectiveEntry) || (tpVal > 0 && tpVal <= effectiveEntry);
+    const shortInvalid =
+      (slVal > 0 && slVal <= effectiveEntry) || (tpVal > 0 && tpVal >= effectiveEntry);
+
+    const liqInsideSlLong = slVal > 0 && !longInvalid && liqLong >= slVal;
+    const liqInsideSlShort = slVal > 0 && !shortInvalid && liqShort <= slVal;
+
+    // Cảnh báo LIMIT khớp ngay thành MARKET (Immediate Taker Fill)
+    const limitCrossLong =
+      orderType === "LIMIT" && currentPrice > 0 && effectiveEntry > currentPrice * 1.0005;
+    const limitCrossShort =
+      orderType === "LIMIT" && currentPrice > 0 && effectiveEntry < currentPrice * 0.9995;
+
     return {
       notional,
       margin,
@@ -130,23 +167,34 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
       slLossUsd,
       tpProfitUsd,
       rr,
-      liqEst,
-      liqInsideSl,
+      liqLong,
+      liqShort,
+      inferredSide,
+      longInvalid,
+      shortInvalid,
+      liqInsideSlLong,
+      liqInsideSlShort,
+      limitCrossLong,
+      limitCrossShort,
       belowMin: qtyVal > 0 && notional < minNotional,
       overMargin: margin > availableBalanceUsdt,
     };
-  }, [qtyVal, effectiveEntry, leverage, orderType, bundle?.marketInfo.minNotional, slVal, tpVal, availableBalanceUsdt]);
+  }, [qtyVal, effectiveEntry, currentPrice, leverage, orderType, bundle?.marketInfo.minNotional, slVal, tpVal, availableBalanceUsdt]);
 
   const handleApplyAiSuggestion = () => {
     if (!bundle) return;
     const plan = bundle.chiefVerdict.suggestedPlan;
+    const driftPct = currentPrice > 0 ? Math.abs(plan.entryPrice - currentPrice) / currentPrice : 0;
+    const nextOrderType = driftPct > 0.001 ? "LIMIT" : "MARKET";
+    setOrderType(nextOrderType);
     setLimitPriceInput(String(plan.entryPrice));
     setUseSl(true);
     setUseTp(true);
     setSlInput(String(plan.stopLoss));
     setTpInput(String(plan.takeProfit3));
     setLeverage(plan.safeLeverage);
-    const slDist = Math.abs(plan.entryPrice - plan.stopLoss);
+    const targetEntry = nextOrderType === "MARKET" && currentPrice > 0 ? currentPrice : plan.entryPrice;
+    const slDist = Math.abs(targetEntry - plan.stopLoss);
     if (slDist > 0) {
       const riskUsd = effectiveRiskCapitalUsdt * (riskPct / 100);
       const q = riskUsd / slDist;
@@ -155,17 +203,26 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
       const floored = Math.floor(q / step) * step;
       setQtyInput(floored.toFixed(dec));
     }
+    setFormHint(`Đã điền kịch bản ${plan.side} (${nextOrderType}) theo AI Tổng hợp.`);
   };
 
   const handleCalcByRisk = () => {
-    if (effectiveEntry <= 0 || slVal <= 0) return;
+    if (effectiveEntry <= 0) return;
+    if (slVal <= 0) {
+      setFormHint("Vui lòng bật và nhập giá SL (Cắt lỗ) trước khi tính khối lượng theo Risk.");
+      return;
+    }
     const slDist = Math.abs(effectiveEntry - slVal);
-    if (slDist <= 0) return;
+    if (slDist <= 0) {
+      setFormHint("Giá SL phải khác giá Entry để tính khoảng cách cắt lỗ.");
+      return;
+    }
     const riskUsd = effectiveRiskCapitalUsdt * (riskPct / 100);
     const q = riskUsd / slDist;
     const step = bundle?.marketInfo.stepSize || 0.001;
     const dec = Math.max(0, Math.round(-Math.log10(step)));
     setQtyInput((Math.floor(q / step) * step).toFixed(dec));
+    setFormHint(null);
   };
 
   const handlePercentQty = (pct: number) => {
@@ -175,10 +232,24 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
     const step = bundle?.marketInfo.stepSize || 0.001;
     const dec = Math.max(0, Math.round(-Math.log10(step)));
     setQtyInput((Math.floor(q / step) * step).toFixed(dec));
+    setFormHint(null);
   };
 
   const submitManual = async (side: "LONG" | "SHORT") => {
     if (!bundle || qtyVal <= 0 || submitting) return;
+    if (side === "LONG" && preTrade.longInvalid) {
+      setFormHint("Lệnh LONG yêu cầu SL < Entry và TP > Entry.");
+      return;
+    }
+    if (side === "SHORT" && preTrade.shortInvalid) {
+      setFormHint("Lệnh SHORT yêu cầu SL > Entry và TP < Entry.");
+      return;
+    }
+    if ((side === "LONG" && preTrade.liqInsideSlLong) || (side === "SHORT" && preTrade.liqInsideSlShort)) {
+      setFormHint("Đòn bẩy quá cao khiến giá thanh lý (Liq) nằm trong vùng SL! Hãy giảm đòn bẩy.");
+      return;
+    }
+    setFormHint(null);
     setSubmitting(true);
     try {
       await onPlaceManualOrder({
@@ -327,8 +398,11 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
 
                 return (
                   <div className="flex flex-col rounded-xl border border-border bg-transparent p-3">
-                    <div className="mb-1 flex items-center justify-between text-[11px]">
+                    <div className="mb-1 flex flex-wrap items-center justify-between gap-1 text-[11px]">
                       <span className="font-bold text-primary">1. DỰ PHÓNG CHRONOFRACTAL 30 NẾN & POC</span>
+                      <span className="font-mono text-[9.5px] text-muted-foreground">
+                        <span className="text-yellow-400">POC</span> • <span className="text-amber-300">Mây 30 nến</span>
+                      </span>
                       <span className={`font-mono font-bold ${toneTextClass(c.aiVerdict.tone)}`}>
                         {c.bias} • {c.probability}%
                       </span>
@@ -353,8 +427,26 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                         </>
                       )}
                       {c.pocPrice >= minP && c.pocPrice <= maxP && (
-                        <line x1={padL} y1={yOf(c.pocPrice)} x2={W - padR} y2={yOf(c.pocPrice)} stroke="#facc15" strokeDasharray="4 3" strokeWidth="1" opacity="0.75" />
+                        <g>
+                          <line x1={padL} y1={yOf(c.pocPrice)} x2={W - padR} y2={yOf(c.pocPrice)} stroke="#facc15" strokeDasharray="4 3" strokeWidth="1" opacity="0.75" />
+                          <text x={W - padR + 4} y={yOf(c.pocPrice) + 3} fill="#facc15" fontSize="7.5" fontFamily="monospace">
+                            POC {formatPrice(c.pocPrice)}
+                          </text>
+                        </g>
                       )}
+                      {activePositions.map((pos, idx) => (
+                        <g key={`act-${idx}`} opacity="0.85">
+                          {pos.entryPrice >= minP && pos.entryPrice <= maxP && (
+                            <line x1={padL} y1={yOf(pos.entryPrice)} x2={W - padR} y2={yOf(pos.entryPrice)} stroke="#38bdf8" strokeDasharray="3 2" strokeWidth="1" />
+                          )}
+                          {pos.slPrice > 0 && pos.slPrice >= minP && pos.slPrice <= maxP && (
+                            <line x1={padL} y1={yOf(pos.slPrice)} x2={W - padR} y2={yOf(pos.slPrice)} stroke="#f43f5e" strokeDasharray="3 2" strokeWidth="1" />
+                          )}
+                          {pos.tpPrice > 0 && pos.tpPrice >= minP && pos.tpPrice <= maxP && (
+                            <line x1={padL} y1={yOf(pos.tpPrice)} x2={W - padR} y2={yOf(pos.tpPrice)} stroke="#22c55e" strokeDasharray="3 2" strokeWidth="1" />
+                          )}
+                        </g>
+                      ))}
                       {c.historyBars.map((b, i) => {
                         const cx = padL + (i + 0.5) * stepX;
                         const col = b.close >= b.open ? "#22c55e" : "#ef4444";
@@ -427,10 +519,13 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
 
                 return (
                   <div className="flex flex-col rounded-xl border border-border bg-transparent p-3">
-                    <div className="mb-1 flex items-center justify-between text-[11px]">
+                    <div className="mb-1 flex flex-wrap items-center justify-between gap-1 text-[11px]">
                       <span className="font-bold text-primary">2. CẤU TRÚC SÓNG (13/26/144) & VWAP</span>
+                      <span className="font-mono text-[9.5px] text-muted-foreground">
+                        <span className="text-sky-400">VWAP</span> • <span className="text-orange-400">Basis26</span> • <span className="text-purple-400">±2σ</span>
+                      </span>
                       <span className="font-mono text-[10px] text-sky-400">
-                        Master {c.masterIndex}đ ({c.waveStatus})
+                        Master {c.masterIndex} điểm ({c.waveStatus})
                       </span>
                     </div>
                     <svg
@@ -501,10 +596,27 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                   .map((v, i) => `${i === 0 ? "M" : "L"} ${(padL + (i + 0.5) * stepX).toFixed(1)} ${yOf(v).toFixed(1)}`)
                   .join(" ");
 
+                // Đường giá đóng cửa mờ để đối chiếu phân kỳ Giá vs CVD
+                const closes = c.bars.map((b) => b.close);
+                const minP3 = Math.min(...closes);
+                const maxP3 = Math.max(...closes);
+                const rP3 = maxP3 - minP3 || 1;
+                const yPrice3 = (p: number) => padT + ((maxP3 - p) / rP3) * plotH;
+                const pricePath3 = closes
+                  .map((p, i) => `${i === 0 ? "M" : "L"} ${(padL + (i + 0.5) * stepX).toFixed(1)} ${yPrice3(p).toFixed(1)}`)
+                  .join(" ");
+
+                const hoverMarker = hover3
+                  ? c.markers.find((m) => m.barIndex === hover3.idx)
+                  : undefined;
+
                 return (
                   <div className="flex flex-col rounded-xl border border-border bg-transparent p-3">
-                    <div className="mb-1 flex items-center justify-between text-[11px]">
+                    <div className="mb-1 flex flex-wrap items-center justify-between gap-1 text-[11px]">
                       <span className="font-bold text-primary">3. DÒNG TIỀN CÁ MẬP & TRUE CVD</span>
+                      <span className="font-mono text-[9.5px] text-muted-foreground">
+                        <span className="text-emerald-400">● Mua/Bẫy Tăng</span> • <span className="text-rose-400">● Bán/Bẫy Giảm</span>
+                      </span>
                       <span className={`font-mono font-bold ${toneTextClass(c.aiVerdict.tone)}`}>
                         {c.markers.length} dấu chân
                       </span>
@@ -523,6 +635,7 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                       onMouseLeave={() => setHover3(null)}
                     >
                       <line x1={padL} y1={yOf(0)} x2={W - padR} y2={yOf(0)} stroke="hsl(222 20% 25%)" strokeDasharray="3 3" />
+                      <path d={pricePath3} fill="none" stroke="rgba(148,163,184,0.3)" strokeDasharray="2 2" strokeWidth="1" />
                       <path d={cvdPath} fill="none" stroke="#34d399" strokeWidth="1.5" />
                       {c.markers.map((m, idx) => {
                         const cx = padL + (m.barIndex + 0.5) * stepX;
@@ -551,7 +664,8 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                             {formatCompact(maxV - ((hover3.y - padT) / plotH) * totR)}
                           </text>
                           <text x={padL + 4} y={padT + 10} fill="#f8fafc" fontSize="8" fontFamily="monospace">
-                            {formatTs(c.bars[hover3.idx].openTime)}
+                            {formatTs(c.bars[hover3.idx].openTime)} • Giá: {formatPrice(c.bars[hover3.idx].close)}
+                            {hoverMarker ? ` • ${hoverMarker.label}` : ""}
                           </text>
                         </g>
                       )}
@@ -581,9 +695,12 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
 
                 return (
                   <div className="flex flex-col rounded-xl border border-border bg-transparent p-3">
-                    <div className="mb-1 flex items-center justify-between text-[11px]">
+                    <div className="mb-1 flex flex-wrap items-center justify-between gap-1 text-[11px]">
                       <span className="font-bold text-primary">4. LỰC NÉN TACHYON & RADAR</span>
-                      <span className={`font-mono font-bold ${toneTextClass(c.aiVerdict.tone)}`}>
+                      <span className="font-mono text-[9.5px] text-sky-400">
+                        Radar: {formatPrice(c.targetPrice)} ({c.targetUpside >= 0 ? "+" : ""}{c.targetUpside.toFixed(1)}%)
+                      </span>
+                      <span className={`font-mono font-bold ${c.cumForceNow >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
                         Force: {c.cumForceNow >= 0 ? "+" : ""}{c.cumForceNow}
                       </span>
                     </div>
@@ -698,6 +815,21 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                   ISOLATED
                 </span>
               </div>
+
+              {activePositions.length > 0 && (
+                <div className="space-y-1 rounded-lg border border-sky-500/40 bg-transparent px-2.5 py-2 font-mono text-[10px]">
+                  {activePositions.map((pos, idx) => (
+                    <div key={`ap-${idx}`} className="flex items-center justify-between">
+                      <span className={pos.side === "LONG" ? "font-bold text-emerald-400" : "font-bold text-rose-400"}>
+                        Đang {pos.status === "PENDING" ? "chờ" : "mở"}: {pos.side} {pos.qty} ({pos.leverage}x)
+                      </span>
+                      <span className={pos.pnl >= 0 ? "text-emerald-400" : "text-rose-400"}>
+                        {pos.pnl >= 0 ? "+" : ""}${pos.pnl.toFixed(2)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {/* Chọn MARKET / LIMIT */}
               <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-border p-1">
@@ -838,7 +970,12 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Liq ước tính / Phí mở:</span>
                   <span>
-                    {formatPrice(preTrade.liqEst)} / ${preTrade.estFee.toFixed(2)}
+                    {preTrade.inferredSide === "LONG"
+                      ? `L: ${formatPrice(preTrade.liqLong)}`
+                      : preTrade.inferredSide === "SHORT"
+                      ? `S: ${formatPrice(preTrade.liqShort)}`
+                      : `L:${formatPrice(preTrade.liqLong)} | S:${formatPrice(preTrade.liqShort)}`}{" "}
+                    / ${preTrade.estFee.toFixed(2)}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -857,18 +994,31 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                 {preTrade.overMargin && (
                   <div className="text-[10px] text-rose-400">Cảnh báo: Ký quỹ vượt quá số dư khả dụng!</div>
                 )}
-                {preTrade.liqInsideSl && (
-                  <div className="text-[10px] text-amber-400">
-                    Cảnh báo: Đòn bẩy cao khiến giá thanh lý nằm trong vùng SL!
+                {(preTrade.liqInsideSlLong || preTrade.liqInsideSlShort) && (
+                  <div className="text-[10px] text-rose-400">
+                    Nguy hiểm: Đòn bẩy cao khiến giá thanh lý nằm trong vùng SL — hãy hạ đòn bẩy!
                   </div>
                 )}
+                {(preTrade.limitCrossLong || preTrade.limitCrossShort) && (
+                  <div className="text-[10px] text-amber-400">
+                    Lưu ý LIMIT: Giá đặt đang vượt giá thị trường, nếu khớp ngược chiều có thể thành lệnh MARKET (phí Taker).
+                  </div>
+                )}
+                {formHint && <div className="text-[10px] text-amber-400">{formHint}</div>}
               </div>
 
               {/* 2 Nút MUA / LONG và BÁN / SHORT */}
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <button
                   type="button"
-                  disabled={submitting || qtyVal <= 0 || preTrade.belowMin || preTrade.overMargin}
+                  disabled={
+                    submitting ||
+                    qtyVal <= 0 ||
+                    preTrade.belowMin ||
+                    preTrade.overMargin ||
+                    preTrade.longInvalid ||
+                    preTrade.liqInsideSlLong
+                  }
                   onClick={() => void submitManual("LONG")}
                   className="rounded-lg border border-emerald-500/60 bg-emerald-500/15 py-2.5 text-xs font-extrabold text-emerald-400 transition hover:bg-emerald-500/25 disabled:opacity-40"
                 >
@@ -876,7 +1026,14 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={submitting || qtyVal <= 0 || preTrade.belowMin || preTrade.overMargin}
+                  disabled={
+                    submitting ||
+                    qtyVal <= 0 ||
+                    preTrade.belowMin ||
+                    preTrade.overMargin ||
+                    preTrade.shortInvalid ||
+                    preTrade.liqInsideSlShort
+                  }
                   onClick={() => void submitManual("SHORT")}
                   className="rounded-lg border border-rose-500/60 bg-rose-500/15 py-2.5 text-xs font-extrabold text-rose-400 transition hover:bg-rose-500/25 disabled:opacity-40"
                 >
