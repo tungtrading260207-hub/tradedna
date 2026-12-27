@@ -527,4 +527,39 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
       db.close();
     }
   });
+
+  it("Khóa trần Vốn tính Risk ($500): Lãi lên $1,000 vẫn giữ size $500; lỗ xuống $350 tự hạ theo $350 và cảnh báo", async () => {
+    const { db, engine } = setupEngine();
+    try {
+      const cappedCfg = { ...DEFAULT_ENGINE_CONFIG, riskPct: 3, maxRiskCapitalUsdt: 500 };
+
+      // 1. Tài khoản lãi lên $1,000 -> Vốn tính Risk vẫn bị khóa trần tại $500 (3% * 500 = $15; SL dist = 5 -> qty = 3)
+      db.setPaperBalance(1000);
+      const snapWin = engine.getSnapshot(cappedCfg);
+      expect(snapWin.effectiveRiskCapitalUsdt).toBe(500);
+      expect(snapWin.capitalBelowCapWarning).toBeNull();
+      const ordAt1k = await engine.placeOrder(
+        {
+          symbol: "SOLUSDT",
+          side: "LONG",
+          entryPrice: 100,
+          slPrice: 95,
+          tpPrice: 115,
+          leverage: 10,
+          orderType: "MARKET",
+        },
+        cappedCfg
+      );
+      expect(ordAt1k.qty).toBe(3);
+
+      // 2. Tài khoản giảm xuống $350 (< trần $500) -> Tự động hạ Risk về $350 và bật cảnh báo
+      await engine.closeOrCancelOrder(ordAt1k.clientOrderId, 100, "Đóng", cappedCfg);
+      db.setPaperBalance(350);
+      const snapLow = engine.getSnapshot(cappedCfg);
+      expect(snapLow.effectiveRiskCapitalUsdt).toBe(350);
+      expect(snapLow.capitalBelowCapWarning).toContain("thấp hơn mốc khóa trần");
+    } finally {
+      db.close();
+    }
+  });
 });

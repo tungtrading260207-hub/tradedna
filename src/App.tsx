@@ -53,6 +53,7 @@ interface EngineConfig {
   minForecastProbability: number;
   minRiskRewardRatio: number;
   maxEntryDriftPct: number;
+  maxRiskCapitalUsdt?: number;
 }
 
 interface DbStats {
@@ -209,6 +210,8 @@ interface ExecutionSnapshot {
   walletBalanceUsdt?: number;
   lockedMarginUsdt?: number;
   availableBalanceUsdt: number;
+  effectiveRiskCapitalUsdt?: number;
+  capitalBelowCapWarning?: string | null;
   unrealizedPnlUsd?: number;
   unrealizedPnlVnd?: number;
   usdtVndRate?: number;
@@ -1008,6 +1011,21 @@ export default function App() {
                       className="w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground focus:border-primary focus:outline-none"
                     />
                   </label>
+                  <label className="col-span-2 space-y-1.5">
+                    <span className="text-muted-foreground">
+                      Trần vốn tính Risk tối đa (USDT) — <span className="text-sky-400">0 = theo tổng ví; nhập VD 500 để khóa trần không phình size khi có lãi</span>
+                    </span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="50"
+                      value={draftConfig.maxRiskCapitalUsdt ?? 0}
+                      onChange={(e) =>
+                        setDraftConfig({ ...draftConfig, maxRiskCapitalUsdt: Math.max(0, Number(e.target.value)) })
+                      }
+                      className="w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground focus:border-primary focus:outline-none"
+                    />
+                  </label>
                 </div>
 
                 <div className="mt-4 flex flex-wrap items-center gap-4 border-t border-border pt-4 text-xs">
@@ -1061,6 +1079,7 @@ export default function App() {
                               maxOpenPositions: rec.maxOpenPositions,
                               dailyMaxDrawdownPct: rec.dailyMaxDrawdownPct,
                               minQuoteVolume24hUsdt: rec.minQuoteVolume24hUsdt,
+                              maxRiskCapitalUsdt: Math.round(refBal),
                             };
                             setDraftConfig(next);
                             void window.desktopApi?.saveConfig(next).then((saved) => {
@@ -1622,6 +1641,11 @@ export default function App() {
 
           {activeTab === "execution" && (
             <div className="space-y-6">
+              {executionSnap?.capitalBelowCapWarning && (
+                <div className="rounded-xl border border-amber-500/40 bg-transparent px-4 py-2.5 text-xs font-semibold text-amber-400">
+                  {executionSnap.capitalBelowCapWarning}
+                </div>
+              )}
               {/* 4 Thẻ KPI Quản trị Rủi ro (nền trong suốt, đổi màu chữ động) */}
               <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
                 <div className="rounded-xl border border-border bg-transparent p-4">
@@ -1673,6 +1697,11 @@ export default function App() {
                   <div className="mt-1 font-mono text-[10px] text-muted-foreground">
                     Tổng ví: ${(executionSnap?.walletBalanceUsdt ?? executionSnap?.availableBalanceUsdt ?? 10000).toLocaleString("en-US")} • Đang ký quỹ: ${(executionSnap?.lockedMarginUsdt ?? 0).toLocaleString("en-US")}
                   </div>
+                  {(config?.maxRiskCapitalUsdt ?? 0) > 0 && (
+                    <div className="mt-0.5 font-mono text-[10px] text-sky-400">
+                      Vốn tính Risk: ${(executionSnap?.effectiveRiskCapitalUsdt ?? 0).toLocaleString("en-US")} (Khóa trần ${(config?.maxRiskCapitalUsdt ?? 0).toLocaleString("en-US")})
+                    </div>
+                  )}
                 </div>
 
                 <div className="rounded-xl border border-border bg-transparent p-4">

@@ -12,6 +12,7 @@ export interface RiskAndEngineConfig {
   minForecastProbability: number;
   minRiskRewardRatio: number;
   maxEntryDriftPct: number;
+  maxRiskCapitalUsdt?: number;
 }
 
 export const DEFAULT_ENGINE_CONFIG: RiskAndEngineConfig = {
@@ -24,6 +25,7 @@ export const DEFAULT_ENGINE_CONFIG: RiskAndEngineConfig = {
   minForecastProbability: 65,
   minRiskRewardRatio: 1.5,
   maxEntryDriftPct: 1.2,
+  maxRiskCapitalUsdt: 0,
 };
 
 export interface CandleRow {

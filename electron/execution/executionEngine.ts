@@ -10,6 +10,8 @@ export interface ExecutionSnapshot {
   walletBalanceUsdt: number;
   lockedMarginUsdt: number;
   availableBalanceUsdt: number;
+  effectiveRiskCapitalUsdt: number;
+  capitalBelowCapWarning: string | null;
   unrealizedPnlUsd: number;
   unrealizedPnlVnd: number;
   usdtVndRate: number;
@@ -257,6 +259,14 @@ export class ExecutionEngine {
       config.executionMode === "PAPER" ? rawBalance : rawBalance + lockedMarginUsdt;
     const availableBalanceUsdt =
       config.executionMode === "PAPER" ? Math.max(0, rawBalance - lockedMarginUsdt) : rawBalance;
+    const capCapital = config.maxRiskCapitalUsdt && config.maxRiskCapitalUsdt > 0 ? config.maxRiskCapitalUsdt : walletBalanceUsdt;
+    const effectiveRiskCapitalUsdt = Math.round(Math.min(walletBalanceUsdt, capCapital) * 100) / 100;
+    const capitalBelowCapWarning =
+      config.maxRiskCapitalUsdt &&
+      config.maxRiskCapitalUsdt > 0 &&
+      walletBalanceUsdt < config.maxRiskCapitalUsdt
+        ? `Cảnh báo: Tổng ví thực ($${walletBalanceUsdt.toLocaleString("en-US")}) đang thấp hơn mốc khóa trần ($${config.maxRiskCapitalUsdt.toLocaleString("en-US")}). Hệ thống đã tự hạ Risk theo số dư thực.`
+        : null;
 
     const unrealizedPnlUsd = Math.round(
       openOrders
@@ -280,6 +290,8 @@ export class ExecutionEngine {
       walletBalanceUsdt: Math.round(walletBalanceUsdt * 100) / 100,
       lockedMarginUsdt,
       availableBalanceUsdt: Math.round(availableBalanceUsdt * 100) / 100,
+      effectiveRiskCapitalUsdt,
+      capitalBelowCapWarning,
       unrealizedPnlUsd,
       unrealizedPnlVnd,
       usdtVndRate: this.usdtVndRate,
@@ -331,7 +343,7 @@ export class ExecutionEngine {
       else break;
     }
     const effectiveRiskPct = lossStreak >= 3 ? config.riskPct * 0.5 : config.riskPct;
-    const riskUsd = snap.walletBalanceUsdt * (effectiveRiskPct / 100);
+    const riskUsd = snap.effectiveRiskCapitalUsdt * (effectiveRiskPct / 100);
     const slDist = Math.abs(input.entryPrice - input.slPrice);
     if (slDist <= 0 || input.entryPrice <= 0) {
       throw new Error("Entry và Stop Loss không hợp lệ.");
