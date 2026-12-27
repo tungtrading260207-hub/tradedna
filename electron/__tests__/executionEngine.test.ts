@@ -481,4 +481,50 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
       db.close();
     }
   });
+
+  it("Vốn nhỏ $200: Chặn lệnh dưới MIN_NOTIONAL ($100 của BTC) nhưng vẫn khớp được Altcoin ($5)", async () => {
+    const { db, engine } = setupEngine();
+    try {
+      db.setPaperBalance(200);
+      engine.setSymbolSpecs(
+        new Map([
+          ["BTCUSDT", { symbol: "BTCUSDT", tickSize: 0.1, stepSize: 0.001, minQty: 0.001, minNotional: 100 }],
+          ["SOLUSDT", { symbol: "SOLUSDT", tickSize: 0.01, stepSize: 0.1, minQty: 0.1, minNotional: 5 }],
+        ])
+      );
+      const smallCfg = { ...DEFAULT_ENGINE_CONFIG, riskPct: 4.5, maxOpenPositions: 5, dailyMaxDrawdownPct: 12 };
+      // Vốn $200, Risk 4.5% = $9. Với BTCUSDT (50000, SL 44000 -> slDist 6000): qty = 9/6000 = 0.0015 -> round stepSize 0.001 = $50 < $100 MIN_NOTIONAL -> bị chặn!
+      await expect(
+        engine.placeOrder(
+          {
+            symbol: "BTCUSDT",
+            side: "LONG",
+            entryPrice: 50000,
+            slPrice: 44000,
+            tpPrice: 62000,
+            leverage: 10,
+            orderType: "MARKET",
+          },
+          smallCfg
+        )
+      ).rejects.toThrow("tối thiểu của sàn");
+
+      // Với SOLUSDT (100, SL 95 -> slDist 5): qty = 9/5 = 1.8 SOL -> Notional $180 >= $5 -> Khớp chuẩn!
+      const solOrd = await engine.placeOrder(
+        {
+          symbol: "SOLUSDT",
+          side: "LONG",
+          entryPrice: 100,
+          slPrice: 95,
+          tpPrice: 115,
+          leverage: 10,
+          orderType: "MARKET",
+        },
+        smallCfg
+      );
+      expect(solOrd.qty).toBe(1.8);
+    } finally {
+      db.close();
+    }
+  });
 });

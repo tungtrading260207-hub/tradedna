@@ -1,3 +1,4 @@
+import { recommendCapitalConfig } from "./capitalAdvisor";
 import { evaluateLocalAiMatrix } from "./localAiMatrix";
 
 export interface BrainForecastItem {
@@ -394,18 +395,44 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
     };
   }
 
+  // 2B. Hỏi tư vấn chia vốn / cấu hình cho vốn nhỏ (200 - 500 USDT hoặc vốn bất kỳ)
+  if (
+    !explicitSymbol &&
+    /(chia von|von nho|von it|cau hinh|min notional|200|300|500|1000|bao nhieu lenh|rui ro bao nhieu)/.test(norm)
+  ) {
+    const numMatch = norm.match(/\b(\d{2,6})\b/);
+    const targetBal = numMatch
+      ? Number(numMatch[1])
+      : ctx.execution?.availableBalanceUsdt ?? 10_000;
+    const rec = recommendCapitalConfig(targetBal);
+    return {
+      intent: "CAPITAL_ADVISOR",
+      resolvedSymbol: null,
+      resolvedSector: null,
+      followUpSuggestions: ["Kiểm tra các lệnh đang mở", "Kèo nào ngon nhất lúc này?"],
+      text:
+        `💡 **Tư vấn Cấu hình & Đi lệnh cho ${rec.tierLabel}:**\n` +
+        `• **Đề xuất:** ${rec.headline}\n` +
+        `• **Ký quỹ ước tính:** ${rec.estimatedTotalMarginPct} (chừa lại phần lớn tiền mặt dự phòng, không bị khóa cứng tài khoản).\n` +
+        `• **Thanh khoản tối thiểu:** Vol 24h >= **$${(rec.minQuoteVolume24hUsdt / 1_000_000).toFixed(0)}M**.\n\n` +
+        `**Giải thích lý do tối ưu cho mức vốn này:**\n` +
+        rec.whyBullets.map((b) => `• ${b}`).join("\n") +
+        `\n\nAnh có thể bấm nút **"Áp dụng cho vốn $${targetBal.toLocaleString("en-US")}"** ngay trong tab **Cấu hình & Két sắt API** để cài đặt 1-Click ạ.`,
+    };
+  }
+
   // 5. Hỏi về quy tắc hệ thống (Đòn bẩy, Kill-Switch, Đa khung)
   if (!explicitSymbol && /(don bay|cong thuc|tai sao|cach tinh|nguyen ly|bo loc)/.test(norm)) {
     return {
       intent: "SYSTEM_RULE",
       resolvedSymbol: ctx.lastDiscussedSymbol,
       resolvedSector: ctx.lastDiscussedSector ?? null,
-      followUpSuggestions: ["Kèo nào ngon nhất lúc này?", "Kiểm tra các lệnh đang mở"],
+      followUpSuggestions: ["Kèo nào ngon nhất lúc này?", "Vốn 300 đô thì cấu hình sao?"],
       text:
-        "Dạ, **TradeDNA** vận hành theo 3 nguyên tắc thép anh đã chốt:\n" +
-        "1. **Đa khung Top-Down (1D → 1H → 5M):** Khung `1D` quyết định hướng chính (cấm tuyệt đối vào lệnh ngược pha `1D`), `1H` tính `Entry/SL/TP`, và `5M` là cò súng xác nhận.\n" +
-        "2. **Đòn bẩy an toàn (`orderRisk`):** Tính theo `SL% + ATR_Buffer + 1% MMR`, luôn giữ giá thanh lý cách `SL` tối thiểu `1.5%`.\n" +
-        "3. **Kỷ luật vốn:** Mặc định **2% rủi ro/lệnh**, tối đa **5 vị thế mở**, và tự khóa lệnh mới khi chạm **Kill-Switch** lỗ ngày.",
+        "Dạ, **TradeDNA** vận hành theo các nguyên tắc thép anh đã chốt:\n" +
+        "1. **Đa khung Top-Down (1D → 1H → 5M):** Khung `1D` quyết định hướng chính (bắt buộc đồng pha), `1H` tính cấu trúc `SL/TP`, và `5M` tìm điểm bóp cò `Entry`.\n" +
+        "2. **Đòn bẩy khớp ký quỹ (`SL% + 0.6%`):** Giữ giá thanh lý luôn nằm ngoài `SL` nhưng không khóa thừa vốn ký quỹ.\n" +
+        "3. **Chống dồn ngành & Quản trị vốn:** Tối đa **1 mã / 1 ngành**, kiểm tra `MIN_NOTIONAL` thật của sàn, tự động giảm nửa Risk nếu thua 3 lệnh liên tiếp và khóa **Cooldown 6h** sau lệnh lỗ.",
     };
   }
 

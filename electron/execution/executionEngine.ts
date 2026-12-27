@@ -350,6 +350,20 @@ export class ExecutionEngine {
       throw new Error("Khối lượng tính toán nhỏ hơn mức tối thiểu (minQty) của sàn.");
     }
 
+    const minNotional = spec?.minNotional ?? 5;
+    const orderNotional = qty * input.entryPrice;
+    if (orderNotional < minNotional) {
+      throw new Error(
+        `Giá trị lệnh $${orderNotional.toFixed(2)} nhỏ hơn mức tối thiểu của sàn ($${minNotional}) cho ${input.symbol}.`
+      );
+    }
+    const quantizedRiskUsd = qty * slDist;
+    if (quantizedRiskUsd > riskUsd * 1.25) {
+      throw new Error(
+        `Sai số làm tròn stepSize khiến rủi ro thực tế ($${quantizedRiskUsd.toFixed(2)}) vượt 1.25x mức cho phép.`
+      );
+    }
+
     const entryPriceNorm = spec ? quantizeByStep(input.entryPrice, spec.tickSize, 0) : input.entryPrice;
     const slPriceNorm = spec ? quantizeByStep(input.slPrice, spec.tickSize, 0) : input.slPrice;
     const tpPriceNorm = spec ? quantizeByStep(input.tpPrice, spec.tickSize, 0) : input.tpPrice;

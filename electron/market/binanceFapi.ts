@@ -24,6 +24,7 @@ export interface SymbolExchangeSpec {
   tickSize: number;
   stepSize: number;
   minQty: number;
+  minNotional: number;
 }
 
 export class BinanceFapiClient {
@@ -76,6 +77,7 @@ export class BinanceFapiClient {
           tickSize?: string;
           stepSize?: string;
           minQty?: string;
+          notional?: string;
         }>;
       }>;
     }>("/fapi/v1/exchangeInfo");
@@ -85,11 +87,13 @@ export class BinanceFapiClient {
       if (s.contractType === "PERPETUAL" && s.status === "TRADING" && s.quoteAsset === "USDT") {
         const priceFilter = s.filters?.find((f) => f.filterType === "PRICE_FILTER");
         const lotFilter = s.filters?.find((f) => f.filterType === "LOT_SIZE");
+        const notionalFilter = s.filters?.find((f) => f.filterType === "MIN_NOTIONAL");
         map.set(s.symbol, {
           symbol: s.symbol,
           tickSize: Number(priceFilter?.tickSize ?? 0.0001) || 0.0001,
           stepSize: Number(lotFilter?.stepSize ?? 0.001) || 0.001,
           minQty: Number(lotFilter?.minQty ?? 0.001) || 0.001,
+          minNotional: Number(notionalFilter?.notional ?? 5) || 5,
         });
       }
     }

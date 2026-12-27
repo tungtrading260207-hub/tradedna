@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { ForecastChartRow, type SymbolChartsBundle } from "./components/ForecastChartCard";
 import { MrTungBrainDrawer } from "./components/MrTungBrainDrawer";
+import { recommendCapitalConfig } from "./core/capitalAdvisor";
 import { evaluateLocalAiMatrix } from "./core/localAiMatrix";
 
 type NavTab = "overview" | "sectors" | "forecast" | "execution" | "settings";
@@ -315,6 +316,8 @@ export default function App() {
   const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [confirmCloseAll, setConfirmCloseAll] = useState(false);
+  const [paperResetOpen, setPaperResetOpen] = useState(false);
+  const [paperCapInput, setPaperCapInput] = useState("10000");
 
   // Form state cho Cấu hình vốn & Vault
   const [draftConfig, setDraftConfig] = useState<EngineConfig | null>(null);
@@ -532,11 +535,13 @@ export default function App() {
     }
   };
 
-  const handleResetPaper = async () => {
+  const handleResetPaper = async (amount = 10_000) => {
     if (!window.desktopApi) return;
-    const snap = await window.desktopApi.resetPaperBalance(10_000);
+    const val = Math.max(50, Math.round(amount));
+    const snap = await window.desktopApi.resetPaperBalance(val);
     if (snap) setExecutionSnap(snap);
-    setNotice({ type: "ok", text: "Đã đặt lại tài khoản PAPER về $10,000 USDT." });
+    setPaperResetOpen(false);
+    setNotice({ type: "ok", text: `Đã đặt lại số dư ví PAPER về $${val.toLocaleString("en-US")} USDT.` });
   };
 
   const handleToggleAutoTrade = async () => {
@@ -1035,6 +1040,54 @@ export default function App() {
                     <span>Bật Tự động vào lệnh (Full-Auto)</span>
                   </label>
                 </div>
+
+                {/* AI Cố vấn Cấu hình theo Vốn thực tế */}
+                {(() => {
+                  const refBal =
+                    executionSnap?.walletBalanceUsdt ?? executionSnap?.availableBalanceUsdt ?? 10_000;
+                  const rec = recommendCapitalConfig(refBal);
+                  return (
+                    <div className="mt-5 rounded-xl border border-primary/30 bg-transparent p-4 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-primary">
+                          AI Cố vấn Cấu hình ({rec.tierLabel})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = {
+                              ...draftConfig,
+                              riskPct: rec.riskPct,
+                              maxOpenPositions: rec.maxOpenPositions,
+                              dailyMaxDrawdownPct: rec.dailyMaxDrawdownPct,
+                              minQuoteVolume24hUsdt: rec.minQuoteVolume24hUsdt,
+                            };
+                            setDraftConfig(next);
+                            void window.desktopApi?.saveConfig(next).then((saved) => {
+                              setConfig(saved);
+                              setNotice({
+                                type: "ok",
+                                text: `Đã áp dụng cấu hình tối ưu cho vốn $${refBal.toLocaleString("en-US")} (Risk ${rec.riskPct}%, Max ${rec.maxOpenPositions} lệnh, Kill-Switch ${rec.dailyMaxDrawdownPct}%).`,
+                              });
+                            });
+                          }}
+                          className="rounded-lg border border-primary/60 bg-transparent px-3 py-1 text-[11px] font-bold text-primary transition hover:bg-primary/15"
+                        >
+                          Áp dụng cho vốn ${refBal.toLocaleString("en-US")}
+                        </button>
+                      </div>
+                      <div className="mt-1.5 font-semibold text-foreground">{rec.headline}</div>
+                      <div className="mt-1 text-[11px] text-sky-400">
+                        Tổng ký quỹ ước tính: {rec.estimatedTotalMarginPct} • Tự động chặn mã dưới MIN_NOTIONAL sàn thật.
+                      </div>
+                      <ul className="mt-2 space-y-1 text-[11px] text-muted-foreground">
+                        {rec.whyBullets.map((b) => (
+                          <li key={b}>• {b}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  );
+                })()}
 
                 <button
                   onClick={() => void handleSaveConfig()}
@@ -1576,13 +1629,44 @@ export default function App() {
                     <span>Số dư khả dụng ({executionSnap?.mode ?? "PAPER"})</span>
                     {executionSnap?.mode === "PAPER" && (
                       <button
-                        onClick={() => void handleResetPaper()}
+                        onClick={() => setPaperResetOpen((v) => !v)}
                         className="text-[10px] text-sky-400 hover:underline"
                       >
-                        Reset $10K
+                        {paperResetOpen ? "Đóng" : "Đặt vốn Paper"}
                       </button>
                     )}
                   </div>
+                  {paperResetOpen && executionSnap?.mode === "PAPER" && (
+                    <div className="mt-2 space-y-1.5 rounded-lg border border-border bg-muted/20 p-2 text-[10px]">
+                      <div className="flex flex-wrap gap-1">
+                        {[200, 500, 1000, 10000].map((amt) => (
+                          <button
+                            key={amt}
+                            onClick={() => void handleResetPaper(amt)}
+                            className="rounded border border-border px-1.5 py-0.5 font-mono text-sky-400 hover:border-primary"
+                          >
+                            ${amt}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="number"
+                          min={50}
+                          value={paperCapInput}
+                          onChange={(e) => setPaperCapInput(e.target.value)}
+                          className="w-full rounded border border-border bg-input px-2 py-0.5 font-mono text-[11px] text-foreground focus:outline-none"
+                          placeholder="Nhập USDT..."
+                        />
+                        <button
+                          onClick={() => void handleResetPaper(Number(paperCapInput) || 10000)}
+                          className="shrink-0 rounded border border-primary/50 px-2 py-0.5 font-bold text-primary hover:bg-primary/15"
+                        >
+                          Đặt
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   <div className="mt-1 text-xl font-bold text-primary">
                     ${(executionSnap?.availableBalanceUsdt ?? 10000).toLocaleString("en-US")}
                   </div>
