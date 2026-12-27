@@ -282,9 +282,9 @@ declare global {
 const NAV_ITEMS: Array<{ id: NavTab; label: string; badge?: string; icon: typeof LayoutDashboard }> = [
   { id: "overview", label: "Trung tâm Điều khiển", icon: LayoutDashboard },
   { id: "sectors", label: "Xếp hạng Ngành", icon: Layers },
-  { id: "forecast", label: "Kèo Vàng Dự phóng", icon: TrendingUp },
-  { id: "analysis", label: "Phân tích Mã đơn", icon: Crosshair },
   { id: "tradingview", label: "Biểu đồ TradingView", icon: BarChart2 },
+  { id: "analysis", label: "Phân tích Mã đơn", icon: Crosshair },
+  { id: "forecast", label: "Kèo Vàng Dự phóng", icon: TrendingUp },
   { id: "execution", label: "Lệnh & Quản trị Rủi ro", icon: Activity },
   { id: "settings", label: "Cấu hình & Két sắt API", icon: Settings },
 ];
