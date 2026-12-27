@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
+  BarChart2,
   Cpu,
   Crosshair,
   Database,
@@ -20,11 +21,12 @@ import {
 import { ForecastChartRow, type SymbolChartsBundle } from "./components/ForecastChartCard";
 import { MrTungBrainDrawer } from "./components/MrTungBrainDrawer";
 import { SingleAssetTerminal } from "./pages/SingleAssetTerminal";
+import { TradingViewChartPage } from "./pages/TradingViewChartPage";
 import { recommendCapitalConfig } from "./core/capitalAdvisor";
 import { evaluateLocalAiMatrix } from "./core/localAiMatrix";
 import type { SingleAssetAnalysisBundle, SingleAssetInterval } from "../electron/forecast/singleAssetAnalyzer";
 
-type NavTab = "overview" | "sectors" | "forecast" | "analysis" | "execution" | "settings";
+type NavTab = "overview" | "sectors" | "forecast" | "analysis" | "tradingview" | "execution" | "settings";
 
 interface CircuitSnapshot {
   name: string;
@@ -282,6 +284,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; badge?: string; icon: typeof
   { id: "sectors", label: "Xếp hạng Ngành", icon: Layers },
   { id: "forecast", label: "Kèo Vàng Dự phóng", icon: TrendingUp },
   { id: "analysis", label: "Phân tích Mã đơn", icon: Crosshair },
+  { id: "tradingview", label: "Biểu đồ TradingView", icon: BarChart2 },
   { id: "execution", label: "Lệnh & Quản trị Rủi ro", icon: Activity },
   { id: "settings", label: "Cấu hình & Két sắt API", icon: Settings },
 ];
@@ -1734,6 +1737,18 @@ export default function App() {
                   });
                 }
               }}
+            />
+          )}
+
+          {activeTab === "tradingview" && (
+            <TradingViewChartPage
+              tradableSymbols={tradableSymbols}
+              openSymbols={
+                executionSnap
+                  ? Array.from(new Set(executionSnap.openOrders.map((o) => o.symbol)))
+                  : []
+              }
+              defaultSymbol={singleAnalysis?.symbol ?? "BTCUSDT"}
             />
           )}
 
