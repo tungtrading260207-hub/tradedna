@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { safeStorage } from "electron";
@@ -23,14 +24,18 @@ export interface VaultPublicStatus {
  */
 export class LocalVault {
   private readonly vaultFilePath: string;
+  private readonly usbAesKey: Buffer | null;
 
-  constructor(userDataDir: string) {
+  constructor(userDataDir: string, usbHardwareKey?: string | null) {
     fs.mkdirSync(userDataDir, { recursive: true });
     this.vaultFilePath = path.join(userDataDir, "binance-vault.enc");
+    this.usbAesKey = usbHardwareKey
+      ? crypto.scryptSync(usbHardwareKey, "TRADEDNA_USB_VAULT_SALT_V1", 32)
+      : null;
   }
 
   isEncryptionAvailable(): boolean {
-    return safeStorage.isEncryptionAvailable();
+    return this.usbAesKey ? true : safeStorage.isEncryptionAvailable();
   }
 
   saveCredentials(input: { apiKey: string; apiSecret: string; testnet?: boolean }): VaultPublicStatus {
@@ -49,8 +54,17 @@ export class LocalVault {
       testnet: Boolean(input.testnet),
       updatedAt: Date.now(),
     };
-    const encrypted = safeStorage.encryptString(JSON.stringify(payload));
-    fs.writeFileSync(this.vaultFilePath, encrypted);
+    const json = JSON.stringify(payload);
+    if (this.usbAesKey) {
+      const iv = crypto.randomBytes(12);
+      const cipher = crypto.createCipheriv("aes-256-gcm", this.usbAesKey, iv);
+      const enc = Buffer.concat([cipher.update(json, "utf8"), cipher.final()]);
+      const tag = cipher.getAuthTag();
+      fs.writeFileSync(this.vaultFilePath, Buffer.concat([Buffer.from("TDNAUSB1"), iv, tag, enc]));
+    } else {
+      const encrypted = safeStorage.encryptString(json);
+      fs.writeFileSync(this.vaultFilePath, encrypted);
+    }
     return this.getPublicStatus();
   }
 
@@ -60,7 +74,20 @@ export class LocalVault {
     }
     try {
       const buf = fs.readFileSync(this.vaultFilePath);
-      const decrypted = safeStorage.decryptString(buf);
+      let decrypted = "";
+      if (this.usbAesKey) {
+        if (buf.length < 36 || buf.subarray(0, 8).toString("utf8") !== "TDNAUSB1") {
+          return null;
+        }
+        const iv = buf.subarray(8, 20);
+        const tag = buf.subarray(20, 36);
+        const enc = buf.subarray(36);
+        const decipher = crypto.createDecipheriv("aes-256-gcm", this.usbAesKey, iv);
+        decipher.setAuthTag(tag);
+        decrypted = Buffer.concat([decipher.update(enc), decipher.final()]).toString("utf8");
+      } else {
+        decrypted = safeStorage.decryptString(buf);
+      }
       const parsed = JSON.parse(decrypted) as ExchangeCredentials;
       if (!parsed.apiKey || !parsed.apiSecret) return null;
       return parsed;

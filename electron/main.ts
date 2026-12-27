@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   app,
   BrowserWindow,
+  dialog,
   ipcMain,
   Menu,
   nativeImage,
@@ -11,7 +12,14 @@ import {
   utilityProcess,
   type UtilityProcess,
 } from "electron";
+import { detectAndVerifyUsbMode } from "./security/usbLock";
 import { LocalVault } from "./security/vault";
+
+const usbState = detectAndVerifyUsbMode();
+if (usbState.isUsbMode && usbState.valid) {
+  app.setPath("userData", usbState.usbDataDir);
+  app.commandLine.appendSwitch("disk-cache-size", "52428800");
+}
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -283,8 +291,14 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(() => {
+    if (usbState.isUsbMode && !usbState.valid) {
+      dialog.showErrorBox("TradeDNA — Khóa cứng USB không hợp lệ", usbState.reason);
+      app.quit();
+      return;
+    }
+
     Menu.setApplicationMenu(null);
-    vault = new LocalVault(app.getPath("userData"));
+    vault = new LocalVault(app.getPath("userData"), usbState.isUsbMode && usbState.valid ? usbState.usbHardwareKey : null);
     powerSaveId = powerSaveBlocker.start("prevent-app-suspension");
 
     registerIpcHandlers();
