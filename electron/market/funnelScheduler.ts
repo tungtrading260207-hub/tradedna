@@ -299,16 +299,16 @@ export class FunnelScheduler {
       return this.getSnapshot();
     }
 
-    // Tập mục tiêu cho 3 tầng: Top 40 mã đủ 1D + 1H + OI, Top 20 mã 5M + Kèo Vàng + Mã đang có lệnh mở
-    const target1D = cleanSymbols.slice(0, 40);
-    const target1H = cleanSymbols.slice(0, 40);
-    const goldenExtra = (this.lastForecastSnapshot?.items ?? [])
-      .filter((it) => it.triggerState === "GOLDEN_TRIGGER" || it.triggerState === "WAITING_PULLBACK")
-      .map((it) => it.symbol);
+    // Tập mục tiêu cho 3 tầng: Top 40 mã + toàn bộ mã đang có lệnh mở (không bao giờ bị rơi mất khi tụt hạng)
     const openOrderSymbols = this.db
       .getOrders(50)
       .filter((o) => o.status === "ACTIVE" || o.status === "PENDING")
       .map((o) => o.symbol);
+    const target1D = Array.from(new Set([...openOrderSymbols, ...cleanSymbols.slice(0, 40)]));
+    const target1H = Array.from(new Set([...openOrderSymbols, ...cleanSymbols.slice(0, 40)]));
+    const goldenExtra = (this.lastForecastSnapshot?.items ?? [])
+      .filter((it) => it.triggerState === "GOLDEN_TRIGGER" || it.triggerState === "WAITING_PULLBACK")
+      .map((it) => it.symbol);
     const target5M = Array.from(
       new Set([...openOrderSymbols, ...cleanSymbols.slice(0, 20), ...goldenExtra])
     ).slice(0, 35);
@@ -331,8 +331,12 @@ export class FunnelScheduler {
     if (!this.tierState.tf1h.inProgress) {
       if (shouldFull1H) {
         await this.syncTier("1h", target1H, 1500, this.tierState.tf1h);
-      } else if (missing1H.length > 0) {
-        await this.syncTier("1h", missing1H, 1500, this.tierState.tf1h);
+      } else {
+        // Các mã đang có lệnh mở luôn được đồng bộ nến 1H MỖI PHÚT để cập nhật đường đi giá mới nhất!
+        const urgent1H = Array.from(new Set([...openOrderSymbols, ...missing1H]));
+        if (urgent1H.length > 0) {
+          await this.syncTier("1h", urgent1H, 1500, this.tierState.tf1h);
+        }
       }
     }
 
@@ -368,6 +372,7 @@ export class FunnelScheduler {
         cleanAssets: this.lastFilterResult.cleanAssets,
         ringBuffers: this.ringBuffers,
         config,
+        prioritySymbols: new Set(openOrderSymbols),
       });
       this.lastForecastSnapshot = forecast;
 

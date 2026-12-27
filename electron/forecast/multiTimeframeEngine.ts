@@ -167,25 +167,35 @@ export class MultiTimeframeForecastEngine {
     cleanAssets: CleanAssetItem[];
     ringBuffers: Map<string, CandleRingBuffer>;
     config: RiskAndEngineConfig;
+    prioritySymbols?: Set<string>;
   }): ForecastSnapshot {
     const now = Date.now();
     const results: ForecastRankingItem[] = [];
+    const priority = params.prioritySymbols ?? new Set<string>();
 
-    for (const asset of params.cleanAssets.slice(0, 40)) {
+    // Luôn bao gồm Top 40 mã thanh khoản + TOÀN BỘ mã đang giữ lệnh (kể cả khi tụt khỏi Top 40)
+    const top40 = params.cleanAssets.slice(0, 40);
+    const topSet = new Set(top40.map((a) => a.symbol));
+    const priorityAssets = params.cleanAssets.filter((a) => priority.has(a.symbol) && !topSet.has(a.symbol));
+    const targetAssets = [...priorityAssets, ...top40];
+
+    for (const asset of targetAssets) {
       const rb1d = params.ringBuffers.get(`${asset.symbol}:1d`);
       const rb1h = params.ringBuffers.get(`${asset.symbol}:1h`);
       if (!rb1d || rb1d.size < 120 || !rb1h || rb1h.size < 120) {
         continue;
       }
 
+      const isPriority = priority.has(asset.symbol);
+      // Các mã đang có lệnh mở (isPriority) luôn tính lại dự phóng 1H và 5M MỖI PHÚT (ttl = 0)
       const ana1d = this.runWithCache(asset.symbol, "1d", rb1d, 30, 15 * 60_000, now, 1.5);
-      const ana1h = this.runWithCache(asset.symbol, "1h", rb1h, 30, 5 * 60_000, now, 1.2);
+      const ana1h = this.runWithCache(asset.symbol, "1h", rb1h, 30, isPriority ? 0 : 5 * 60_000, now, 1.2);
       if (!ana1d || !ana1h) continue;
 
       const rb5m = params.ringBuffers.get(`${asset.symbol}:5m`);
       const ana5m =
         rb5m && rb5m.size >= 120
-          ? this.runWithCache(asset.symbol, "5m", rb5m, 30, 60_000, now, 0.35)
+          ? this.runWithCache(asset.symbol, "5m", rb5m, 30, isPriority ? 0 : 60_000, now, 0.35)
           : null;
 
       const item = this.buildRankingItem({
@@ -340,7 +350,7 @@ export class MultiTimeframeForecastEngine {
 
     const cacheKey = `${symbol}:${interval}`;
     const cached = this.tfCache.get(cacheKey);
-    if (cached && cached.lastBarOpenTime === latest.openTime && now - cached.computedAt < ttlMs) {
+    if (ttlMs > 0 && cached && cached.lastBarOpenTime === latest.openTime && now - cached.computedAt < ttlMs) {
       return cached;
     }
 

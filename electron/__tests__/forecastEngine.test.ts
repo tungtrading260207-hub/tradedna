@@ -100,5 +100,18 @@ describe("Bước 3 — Động cơ Dự phóng Đa khung (1D -> 1H -> 5M)", () 
     expect(bundle.timeframes.h1.basis26.length).toBeGreaterThan(0);
     expect(bundle.timeframes.h1.volMa26.length).toBeGreaterThan(0);
     expect(bundle.timeframes.h1.volMa26.every((v) => v >= 0)).toBe(true);
+
+    // Kiểm chứng prioritySymbols: mã nằm ngoài Top 40 nhưng đang giữ lệnh vẫn được dự phóng liên tục
+    const filler = Array.from({ length: 42 }, (_, i) => ({
+      ...cleanAssets[0],
+      symbol: `TOP${i}USDT`,
+    }));
+    const snapWithPriority = engine.evaluateAll({
+      cleanAssets: [...filler, cleanAssets[0]],
+      ringBuffers,
+      config: DEFAULT_ENGINE_CONFIG,
+      prioritySymbols: new Set(["SOLUSDT"]),
+    });
+    expect(snapWithPriority.items.some((i) => i.symbol === "SOLUSDT")).toBe(true);
   });
 });
