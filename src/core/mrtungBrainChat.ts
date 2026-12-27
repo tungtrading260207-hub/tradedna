@@ -409,7 +409,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
       intent: "CAPITAL_ADVISOR",
       resolvedSymbol: null,
       resolvedSector: null,
-      followUpSuggestions: ["Kiểm tra các lệnh đang mở", "Kèo nào ngon nhất lúc này?"],
+      followUpSuggestions: ["Kiểm tra các lệnh đang mở", "Hướng dẫn chuyển sang LIVE & Khóa trần"],
       text:
         `💡 **Tư vấn Cấu hình & Đi lệnh cho ${rec.tierLabel}:**\n` +
         `• **Đề xuất:** ${rec.headline}\n` +
@@ -418,6 +418,28 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
         `**Giải thích lý do tối ưu cho mức vốn này:**\n` +
         rec.whyBullets.map((b) => `• ${b}`).join("\n") +
         `\n\nAnh có thể bấm nút **"Áp dụng cho vốn $${targetBal.toLocaleString("en-US")}"** ngay trong tab **Cấu hình & Két sắt API** để cài đặt 1-Click ạ.`,
+    };
+  }
+
+  // 2C. Hỏi hướng dẫn sử dụng, kết nối LIVE, Két sắt API, chuyển máy khác, Khóa trần, Biểu đồ, Tắt app
+  if (
+    !explicitSymbol &&
+    /(huong dan|su dung|cach dung|ket noi|api|live|paper|may khac|khoa tran|lam moi|dong tat ca|bieu do|duong net dut|tat han|khay he thong)/.test(
+      norm
+    )
+  ) {
+    return {
+      intent: "USER_GUIDE",
+      resolvedSymbol: null,
+      resolvedSector: null,
+      followUpSuggestions: ["Vốn 500 đô thì cấu hình sao?", "Kiểm tra các lệnh đang mở"],
+      text:
+        "📘 **Hướng dẫn Vận hành TradeDNA đầy đủ cho anh:**\n" +
+        "1. **Nạp vốn thực (LIVE) & Mang sang máy khác:** Sang tab **Cấu hình & Két sắt API** → nhập `API Key` & `API Secret` vào Két sắt DPAPI bên phải → bấm **Mã hóa & Lưu Khóa** → đổi Chế độ sang **LIVE** → Lưu. Hệ thống **tự đọc số dư thật trên sàn Binance**, không cần nhập tay vốn. *(Khi sang máy tính mới cần nhập lại API Key vì khóa mã hóa theo phần cứng từng máy).* \n" +
+        "2. **Đổi vốn giả lập (PAPER):** Ở tab **Lệnh & Quản trị Rủi ro**, bấm nút **Đặt vốn Paper** trên thẻ Số dư để chọn `$200`, `$500`, `$1,000` hoặc nhập số bất kỳ.\n" +
+        "3. **Khóa trần Vốn tính Risk (`Trần vốn tính Risk`):** Nhập mức vốn trần (VD: `500`) để khi tài khoản lãi lên `$1,000`, bot vẫn chỉ tính Risk trên `$500`, bảo toàn phần lãi dư ra. Nếu ví tụt dưới trần, bot tự hạ Risk theo số dư thực và bật cảnh báo vàng.\n" +
+        "4. **Đọc Biểu đồ 3 khung & Nút thao tác:** Rê chuột lên biểu đồ để bật **trục chữ thập Crosshair** soi giá/thời gian nến; chú thích đường nét đứt nằm ngay trên biểu đồ (`Basis26 Cam`, `MTF144 Tím`, `Entry Xanh dương`, `SL Đỏ`, `TP3 Xanh lá`, `Giá live Trắng`, `Mây dự phóng Vàng`). Nút **Làm mới** kéo ngay giá toàn sàn & đồng bộ sàn LIVE; nút **Đóng tất cả** đóng/hủy toàn bộ vị thế qua 2 bước xác nhận.\n" +
+        "5. **Thoát hẳn app 24/7:** Bấm dấu `X` chỉ thu nhỏ app xuống khay hệ thống để bot tiếp tục chạy ngầm; muốn tắt hẳn hãy chuột phải vào icon TradeDNA ở góc dưới bên phải Windows → chọn **Thoát**.",
     };
   }
 
