@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CircuitBreaker } from "../core/circuitBreaker";
 import { ExecutionEngine, quantizeByStep } from "../execution/executionEngine";
+import { analyzeSingleAsset } from "../forecast/singleAssetAnalyzer";
 import { DEFAULT_ENGINE_CONFIG, LocalDatabase } from "../storage/sqlite";
 
 describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / Kill-Switch)", () => {
@@ -561,5 +562,165 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
     } finally {
       db.close();
     }
+  });
+
+  it("Terminal Mã đơn: Cho phép customQty, SL/TP tùy chọn (0) và bảo vệ lệnh thủ công khi tắt Full-Auto", async () => {
+    const { db, engine } = setupEngine();
+    try {
+      const manualCfg = { ...DEFAULT_ENGINE_CONFIG, autoTradeEnabled: false };
+
+      // 1. Đặt lệnh LIMIT thủ công với customQty = 0.25 và SL/TP = 0 (không bắt buộc)
+      const manualLimit = await engine.placeOrder(
+        {
+          symbol: "BTCUSDT",
+          side: "LONG",
+          entryPrice: 60000,
+          slPrice: 0,
+          tpPrice: 0,
+          leverage: 10,
+          orderType: "LIMIT",
+          customQty: 0.25,
+          isManualTerminal: true,
+          reason: "Test Terminal Limit",
+        },
+        manualCfg
+      );
+      expect(manualLimit.qty).toBe(0.25);
+      expect(manualLimit.slPrice).toBe(0);
+      expect(manualLimit.tpPrice).toBe(0);
+      expect(manualLimit.status).toBe("PENDING");
+
+      // Chạy processCycle khi giá chưa chạm 60000 và dự phóng đảo chiều -> Lệnh LIMIT thủ công KHÔNG bị hủy
+      const oppositeForecast = {
+        evaluatedCount: 1,
+        goldenTriggerCount: 0,
+        waitingPullbackCount: 0,
+        sTierCount: 0,
+        evaluatedAt: Date.now(),
+        items: [
+          {
+            symbol: "BTCUSDT",
+            sector: "BITCOIN",
+            tier: "WATCH" as const,
+            score: 70,
+            direction: "SHORT" as const,
+            triggerState: "WATCHING" as const,
+            triggerReason: "Đảo chiều",
+            lastPrice: 65000,
+            suggestedEntry: 65000,
+            stopLoss: 67000,
+            takeProfit1: 63000,
+            takeProfit2: 62000,
+            takeProfit3: 60000,
+            projectedTarget1H: 63000,
+            riskRewardRatio: 2,
+            effectiveRRAtCurrentPrice: 2,
+            entryDriftPct: 0,
+            slDistancePct: 3,
+            optimalLeverage: 10,
+            liquidationPrice: 70000,
+            tf1d: { bias: "SHORT" as const, probability: 70, expectedReturnPct: -3, regime: "BEAR", projectedBarsCount: 30 },
+            tf1h: { bias: "SHORT" as const, probability: 70, expectedReturnPct: -2, regime: "BEAR", projectedBarsCount: 30 },
+            tf5m: { bias: "SHORT" as const, probability: 70, expectedReturnPct: -1, regime: "BEAR", projectedBarsCount: 30 },
+            fundingRatePct: 0,
+            openInterestUsd: 1e9,
+            takerBuyPct1h: 45,
+            rsVsBtc24h: 0,
+            updatedAt: Date.now(),
+          },
+        ],
+      };
+
+      const snap = await engine.processCycle({
+        priceMap: new Map([["BTCUSDT", 65000]]),
+        forecast: oppositeForecast,
+        config: manualCfg,
+      });
+      expect(snap.pendingCount).toBe(1);
+      expect(snap.openOrders[0].clientOrderId).toBe(manualLimit.clientOrderId);
+
+      // 2. Đặt lệnh MARKET thủ công với SL = 0, TP = 0 -> Không bị đóng nhầm bởi SL=0 hoặc Auto-Exit khi tắt Auto
+      const manualMarket = await engine.placeOrder(
+        {
+          symbol: "ETHUSDT",
+          side: "LONG",
+          entryPrice: 3000,
+          slPrice: 0,
+          tpPrice: 0,
+          leverage: 5,
+          orderType: "MARKET",
+          customQty: 1.5,
+          isManualTerminal: true,
+        },
+        manualCfg
+      );
+      expect(manualMarket.status).toBe("ACTIVE");
+      const snap2 = await engine.processCycle({
+        priceMap: new Map([
+          ["BTCUSDT", 65000],
+          ["ETHUSDT", 2950],
+        ]),
+        forecast: oppositeForecast,
+        config: manualCfg,
+      });
+      expect(snap2.activeCount).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("SingleAssetAnalyzer: Xuất đầy đủ 4 biểu đồ Quant, 4 AI nhận định & AI Tổng hợp", () => {
+    const baseTs = Date.now() - 200 * 3600_000;
+    const makeCandles = (count: number, stepMs: number, startPrice: number) =>
+      Array.from({ length: count }, (_, idx) => {
+        const wave = Math.sin(idx / 8) * 150 + idx * 12;
+        const open = startPrice + wave;
+        const close = open + (idx % 3 === 0 ? -45 : 65);
+        const high = Math.max(open, close) + 80;
+        const low = Math.min(open, close) - 70;
+        const volume = 1200 + (idx % 7) * 250;
+        return {
+          openTime: baseTs + idx * stepMs,
+          open,
+          high,
+          low,
+          close,
+          volume,
+          closeTime: baseTs + (idx + 1) * stepMs - 1,
+          quoteVolume: volume * close,
+          tradesCount: 500,
+          takerBuyVolume: idx % 2 === 0 ? volume * 0.58 : volume * 0.44,
+          takerBuyQuoteVolume: volume * close * 0.52,
+        };
+      });
+
+    const bundle = analyzeSingleAsset({
+      symbol: "BTCUSDT",
+      interval: "1h",
+      mainBars: makeCandles(200, 3600_000, 62000),
+      d1Bars: makeCandles(120, 86400_000, 58000),
+      h1Bars: makeCandles(200, 3600_000, 62000),
+      m5Bars: makeCandles(200, 300_000, 64000),
+      lastPrice: 64400,
+      change24hPct: 2.4,
+      fundingRatePct: 0.01,
+      openInterestUsd: 3_500_000_000,
+      quoteVolume24h: 12_000_000_000,
+    });
+
+    expect(bundle).not.toBeNull();
+    expect(bundle!.symbol).toBe("BTCUSDT");
+    expect(bundle!.interval).toBe("1h");
+    expect(bundle!.chart1Chrono.historyBars.length).toBeGreaterThan(20);
+    expect(bundle!.chart1Chrono.projectedBars.length).toBe(30);
+    expect(bundle!.chart1Chrono.aiVerdict.headline.length).toBeGreaterThan(5);
+    expect(bundle!.chart2WaveVwap.bars.length).toBeGreaterThan(20);
+    expect(bundle!.chart2WaveVwap.aiVerdict.headline.length).toBeGreaterThan(5);
+    expect(bundle!.chart3CvdWhale.bars.length).toBeGreaterThan(20);
+    expect(bundle!.chart3CvdWhale.aiVerdict.headline.length).toBeGreaterThan(5);
+    expect(bundle!.chart4Tachyon.bars.length).toBeGreaterThan(20);
+    expect(bundle!.chart4Tachyon.aiVerdict.headline.length).toBeGreaterThan(5);
+    expect(bundle!.chiefVerdict.suggestedPlan.entryPrice).toBeGreaterThan(0);
+    expect(bundle!.chiefVerdict.suggestedPlan.stopLoss).toBeGreaterThan(0);
   });
 });

@@ -5,6 +5,8 @@ export interface DesktopApiBridge {
   getMarketSnapshot: () => Promise<unknown>;
   getForecastSnapshot: () => Promise<unknown>;
   getSymbolCharts: (symbol: string) => Promise<unknown>;
+  setFocusedAsset: (symbol: string, interval: "15m" | "1h" | "4h" | "1d") => Promise<unknown>;
+  getTradableSymbols: () => Promise<unknown>;
   getExecutionSnapshot: () => Promise<unknown>;
   placeOrder: (payload: Record<string, unknown>) => Promise<unknown>;
   closeOrder: (clientOrderId: string, reason?: string) => Promise<unknown>;
@@ -24,6 +26,7 @@ export interface DesktopApiBridge {
   onForecastSnapshot: (callback: (forecast: unknown) => void) => () => void;
   onExecutionSnapshot: (callback: (exec: unknown) => void) => () => void;
   onLivePrices: (callback: (data: unknown) => void) => () => void;
+  onSingleAnalysisPush: (callback: (bundle: unknown) => void) => () => void;
 }
 
 const api: DesktopApiBridge = {
@@ -31,6 +34,8 @@ const api: DesktopApiBridge = {
   getMarketSnapshot: () => ipcRenderer.invoke("market:snapshot"),
   getForecastSnapshot: () => ipcRenderer.invoke("forecast:snapshot"),
   getSymbolCharts: (symbol) => ipcRenderer.invoke("forecast:charts", symbol),
+  setFocusedAsset: (symbol, interval) => ipcRenderer.invoke("analysis:set-focus", symbol, interval),
+  getTradableSymbols: () => ipcRenderer.invoke("market:tradable-symbols"),
   getExecutionSnapshot: () => ipcRenderer.invoke("execution:snapshot"),
   placeOrder: (payload) => ipcRenderer.invoke("execution:place", payload),
   closeOrder: (clientOrderId, reason) => ipcRenderer.invoke("execution:close", clientOrderId, reason),
@@ -69,6 +74,11 @@ const api: DesktopApiBridge = {
     const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload);
     ipcRenderer.on("live:prices-push", listener);
     return () => ipcRenderer.removeListener("live:prices-push", listener);
+  },
+  onSingleAnalysisPush: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload);
+    ipcRenderer.on("analysis:single-push", listener);
+    return () => ipcRenderer.removeListener("analysis:single-push", listener);
   },
 };
 

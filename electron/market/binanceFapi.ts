@@ -183,7 +183,7 @@ export class BinanceFapiClient {
     }
   }
 
-  async fetchKlines(symbol: string, interval: "1d" | "1h" | "5m", limit = 250): Promise<RingBufferCandle[]> {
+  async fetchKlines(symbol: string, interval: "1d" | "4h" | "1h" | "15m" | "5m", limit = 250): Promise<RingBufferCandle[]> {
     const raw = await this.fetchJsonWithCluster<Array<Array<string | number>>>(
       `/fapi/v1/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`,
       10_000

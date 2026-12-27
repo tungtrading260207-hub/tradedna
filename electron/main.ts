@@ -175,6 +175,12 @@ function startWorker(): void {
       mainWindow?.webContents.send("forecast:snapshot-push", msg.payload);
     } else if (msg.type === "SYMBOL_CHARTS") {
       resolvePending("SYMBOL_CHARTS", msg.payload);
+    } else if (msg.type === "SINGLE_ASSET_RESULT") {
+      resolvePending("SINGLE_ASSET_RESULT", msg.payload);
+    } else if (msg.type === "SINGLE_ASSET_ANALYSIS_PUSH") {
+      mainWindow?.webContents.send("analysis:single-push", msg.payload);
+    } else if (msg.type === "TRADABLE_SYMBOLS") {
+      resolvePending("TRADABLE_SYMBOLS", msg.payload);
     } else if (msg.type === "EXECUTION_SNAPSHOT") {
       resolvePending("EXECUTION_SNAPSHOT", msg.payload);
     } else if (msg.type === "EXECUTION_SNAPSHOT_PUSH") {
@@ -214,6 +220,12 @@ function registerIpcHandlers(): void {
   );
   ipcMain.handle("forecast:charts", (_e, symbol: string) =>
     requestWorker({ type: "GET_SYMBOL_CHARTS", symbol }, "SYMBOL_CHARTS")
+  );
+  ipcMain.handle("analysis:set-focus", (_e, symbol: string, interval: string) =>
+    requestWorker({ type: "SET_FOCUSED_ASSET", symbol, interval }, "SINGLE_ASSET_RESULT")
+  );
+  ipcMain.handle("market:tradable-symbols", () =>
+    requestWorker({ type: "GET_TRADABLE_SYMBOLS" }, "TRADABLE_SYMBOLS")
   );
   ipcMain.handle("execution:snapshot", () =>
     requestWorker({ type: "GET_EXECUTION_SNAPSHOT" }, "EXECUTION_SNAPSHOT")

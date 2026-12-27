@@ -4,6 +4,7 @@ import { CircuitBreaker } from "./core/circuitBreaker";
 import { CandleRingBuffer } from "./core/ringBuffer";
 import { FunnelScheduler, type MarketMonitorSnapshot } from "./market/funnelScheduler";
 import type { ForecastSnapshot } from "./forecast/multiTimeframeEngine";
+import type { SingleAssetInterval } from "./forecast/singleAssetAnalyzer";
 import { ExecutionEngine, type PlaceOrderInput } from "./execution/executionEngine";
 import type { BinanceTradeCredentials } from "./execution/binanceTradeClient";
 
@@ -15,6 +16,8 @@ type WorkerInboundMessage =
   | { type: "GET_MARKET_SNAPSHOT" }
   | { type: "GET_FORECAST_SNAPSHOT" }
   | { type: "GET_SYMBOL_CHARTS"; symbol: string }
+  | { type: "SET_FOCUSED_ASSET"; symbol: string; interval: SingleAssetInterval }
+  | { type: "GET_TRADABLE_SYMBOLS" }
   | { type: "SET_CREDENTIALS"; payload: BinanceTradeCredentials | null }
   | { type: "GET_EXECUTION_SNAPSHOT" }
   | { type: "PLACE_ORDER"; payload: PlaceOrderInput }
@@ -262,6 +265,9 @@ if (parentPort) {
             onForecast: (forecast: ForecastSnapshot) => {
               post({ type: "FORECAST_SNAPSHOT_PUSH", payload: forecast });
             },
+            onSingleAnalysis: (bundle) => {
+              post({ type: "SINGLE_ASSET_ANALYSIS_PUSH", payload: bundle });
+            },
           });
           db.appendLog("INFO", "worker", `Khởi tạo SQLite WAL tại ${targetPath}`);
           post({ type: "INIT_OK", payload: getStatusSnapshot() });
@@ -290,6 +296,18 @@ if (parentPort) {
           } else {
             post({ type: "SYMBOL_CHARTS", payload: null });
           }
+          break;
+        case "SET_FOCUSED_ASSET":
+          if (funnel) {
+            void funnel.setFocusedAsset(msg.symbol, msg.interval).then((res) => {
+              post({ type: "SINGLE_ASSET_RESULT", payload: res });
+            });
+          } else {
+            post({ type: "SINGLE_ASSET_RESULT", payload: { ok: false, error: "Engine chưa sẵn sàng." } });
+          }
+          break;
+        case "GET_TRADABLE_SYMBOLS":
+          post({ type: "TRADABLE_SYMBOLS", payload: funnel?.getTradableSymbols() ?? [] });
           break;
         case "GET_CONFIG":
           if (db) post({ type: "CONFIG_DATA", payload: db.getConfig() });

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   Cpu,
+  Crosshair,
   Database,
   KeyRound,
   Layers,
@@ -18,10 +19,12 @@ import {
 } from "lucide-react";
 import { ForecastChartRow, type SymbolChartsBundle } from "./components/ForecastChartCard";
 import { MrTungBrainDrawer } from "./components/MrTungBrainDrawer";
+import { SingleAssetTerminal } from "./pages/SingleAssetTerminal";
 import { recommendCapitalConfig } from "./core/capitalAdvisor";
 import { evaluateLocalAiMatrix } from "./core/localAiMatrix";
+import type { SingleAssetAnalysisBundle, SingleAssetInterval } from "../electron/forecast/singleAssetAnalyzer";
 
-type NavTab = "overview" | "sectors" | "forecast" | "execution" | "settings";
+type NavTab = "overview" | "sectors" | "forecast" | "analysis" | "execution" | "settings";
 
 interface CircuitSnapshot {
   name: string;
@@ -235,6 +238,11 @@ declare global {
       getMarketSnapshot: () => Promise<MarketMonitorSnapshot | null>;
       getForecastSnapshot: () => Promise<ForecastSnapshot | null>;
       getSymbolCharts: (symbol: string) => Promise<SymbolChartsBundle | null>;
+      setFocusedAsset: (
+        symbol: string,
+        interval: SingleAssetInterval
+      ) => Promise<{ ok: boolean; error?: string; bundle?: SingleAssetAnalysisBundle | null }>;
+      getTradableSymbols: () => Promise<string[]>;
       getExecutionSnapshot: () => Promise<ExecutionSnapshot | null>;
       placeOrder: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string; snapshot?: ExecutionSnapshot }>;
       closeOrder: (clientOrderId: string, reason?: string) => Promise<{ ok: boolean; error?: string; snapshot?: ExecutionSnapshot }>;
@@ -257,6 +265,7 @@ declare global {
       onMarketSnapshot: (cb: (snap: MarketMonitorSnapshot) => void) => () => void;
       onForecastSnapshot: (cb: (forecast: ForecastSnapshot) => void) => () => void;
       onExecutionSnapshot: (cb: (exec: ExecutionSnapshot) => void) => () => void;
+      onSingleAnalysisPush: (cb: (bundle: SingleAssetAnalysisBundle) => void) => () => void;
       onLivePrices: (
         cb: (data: {
           prices: Record<string, { p: number; c: number }>;
@@ -272,6 +281,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; badge?: string; icon: typeof
   { id: "overview", label: "Trung tâm Điều khiển", icon: LayoutDashboard },
   { id: "sectors", label: "Xếp hạng Ngành", icon: Layers },
   { id: "forecast", label: "Kèo Vàng Dự phóng", icon: TrendingUp },
+  { id: "analysis", label: "Phân tích Mã đơn", icon: Crosshair },
   { id: "execution", label: "Lệnh & Quản trị Rủi ro", icon: Activity },
   { id: "settings", label: "Cấu hình & Két sắt API", icon: Settings },
 ];
@@ -312,6 +322,9 @@ export default function App() {
   const [brainOpen, setBrainOpen] = useState(false);
   const [selectedOrderSymbol, setSelectedOrderSymbol] = useState<string | null>(null);
   const [orderChartBundle, setOrderChartBundle] = useState<SymbolChartsBundle | null>(null);
+  const [singleAnalysis, setSingleAnalysis] = useState<SingleAssetAnalysisBundle | null>(null);
+  const [tradableSymbols, setTradableSymbols] = useState<string[]>([]);
+  const [singleLoading, setSingleLoading] = useState(false);
   const [forecastOnlyGolden, setForecastOnlyGolden] = useState(false);
   const [forecastBiasFilter, setForecastBiasFilter] = useState<"ALL" | "LONG" | "SHORT">("ALL");
   const [selectedSector, setSelectedSector] = useState<string>("ALL");
@@ -370,17 +383,32 @@ export default function App() {
     const unsubExec = api.onExecutionSnapshot((ex) => {
       setExecutionSnap(ex);
     });
+    const unsubSingle = api.onSingleAnalysisPush((bundle) => {
+      setSingleAnalysis(bundle);
+      setSingleLoading(false);
+    });
     const unsubLive = api.onLivePrices((data) => {
       setLivePrices(data.prices);
       if (data.executionSnapshot) {
         setExecutionSnap(data.executionSnapshot);
       }
     });
+    void api.getTradableSymbols().then((syms) => {
+      if (Array.isArray(syms) && syms.length > 0) setTradableSymbols(syms);
+    });
+    setSingleLoading(true);
+    void api
+      .setFocusedAsset("BTCUSDT", "1h")
+      .then((res) => {
+        if (res?.bundle) setSingleAnalysis(res.bundle);
+      })
+      .finally(() => setSingleLoading(false));
     return () => {
       unsubStatus();
       unsubMarket();
       unsubForecast();
       unsubExec();
+      unsubSingle();
       unsubLive();
     };
   }, [refreshAll]);
@@ -1637,6 +1665,60 @@ export default function App() {
                 </div>
               </div>
             </div>
+          )}
+
+          {activeTab === "analysis" && (
+            <SingleAssetTerminal
+              bundle={singleAnalysis}
+              tradableSymbols={tradableSymbols}
+              livePrice={
+                singleAnalysis
+                  ? livePrices[singleAnalysis.symbol]?.p ?? singleAnalysis.marketInfo.lastPrice
+                  : livePrices["BTCUSDT"]?.p
+              }
+              availableBalanceUsdt={
+                executionSnap ? executionSnap.availableBalanceUsdt : 10000
+              }
+              effectiveRiskCapitalUsdt={
+                executionSnap ? executionSnap.effectiveRiskCapitalUsdt : 10000
+              }
+              riskPct={config?.riskPct ?? 2}
+              executionMode={executionSnap?.mode ?? config?.executionMode ?? "PAPER"}
+              autoTradeEnabled={Boolean(config?.autoTradeEnabled)}
+              loading={singleLoading}
+              onChangeFocus={async (symbol, interval) => {
+                const api = window.desktopApi;
+                if (!api) return;
+                setSingleLoading(true);
+                try {
+                  const res = await api.setFocusedAsset(symbol, interval);
+                  if (res?.ok && res.bundle) {
+                    setSingleAnalysis(res.bundle);
+                  } else if (res?.error) {
+                    setNotice({ type: "err", text: `Lỗi phân tích ${symbol}: ${res.error}` });
+                  }
+                } finally {
+                  setSingleLoading(false);
+                }
+              }}
+              onPlaceManualOrder={async (payload) => {
+                const api = window.desktopApi;
+                if (!api) return;
+                const res = await api.placeOrder(payload);
+                if (res?.ok) {
+                  if (res.snapshot) setExecutionSnap(res.snapshot);
+                  setNotice({
+                    type: "ok",
+                    text: `Đã đẩy lệnh ${payload.side} ${payload.symbol} (${payload.orderType}) vào Lệnh & Quản trị Rủi ro.`,
+                  });
+                } else {
+                  setNotice({
+                    type: "err",
+                    text: `Không thể đặt lệnh ${payload.symbol}: ${res?.error ?? "Lỗi không xác định"}`,
+                  });
+                }
+              }}
+            />
           )}
 
           {activeTab === "execution" && (

@@ -1,4 +1,5 @@
 import pLimit from "p-limit";
+import { CRYPTO_SECTORS } from "../../src/core/cryptoSectors";
 import type { CircuitBreaker } from "../core/circuitBreaker";
 import { CandleRingBuffer, type RingBufferCandle } from "../core/ringBuffer";
 import type { CandleRow, LocalDatabase, RiskAndEngineConfig } from "../storage/sqlite";
@@ -7,8 +8,13 @@ import {
   type ForecastSnapshot,
   type SymbolChartsBundle,
 } from "../forecast/multiTimeframeEngine";
+import {
+  analyzeSingleAsset,
+  type SingleAssetAnalysisBundle,
+  type SingleAssetInterval,
+} from "../forecast/singleAssetAnalyzer";
 import { BinanceFapiClient, BinanceFuturesStream, type FundingSnapshot, type SymbolExchangeSpec } from "./binanceFapi";
-import { filterAndGroupBySector, type JunkFilterResult, type RawTicker24h } from "./junkFilter";
+import { filterAndGroupBySector, type CleanAssetItem, type JunkFilterResult, type RawTicker24h } from "./junkFilter";
 
 export interface TierSyncState {
   lastSyncAt: number | null;
@@ -52,6 +58,9 @@ export class FunnelScheduler {
   private lastRestFallbackAt = 0;
   private restFallbackInFlight = false;
   private usdtVndRate = 25_500;
+  private focusedSymbol = "BTCUSDT";
+  private focusedInterval: SingleAssetInterval = "1h";
+  private lastSingleAnalysis: SingleAssetAnalysisBundle | null = null;
 
   private fundingMap = new Map<string, FundingSnapshot>();
   private openInterestMap = new Map<string, number>();
@@ -64,6 +73,7 @@ export class FunnelScheduler {
 
   private readonly onSnapshot: (snap: MarketMonitorSnapshot) => void;
   private readonly onForecast?: (forecast: ForecastSnapshot) => void;
+  private readonly onSingleAnalysis?: (bundle: SingleAssetAnalysisBundle) => void;
 
   constructor(params: {
     db: LocalDatabase;
@@ -71,12 +81,14 @@ export class FunnelScheduler {
     ringBuffers: Map<string, CandleRingBuffer>;
     onSnapshot: (snap: MarketMonitorSnapshot) => void;
     onForecast?: (forecast: ForecastSnapshot) => void;
+    onSingleAnalysis?: (bundle: SingleAssetAnalysisBundle) => void;
   }) {
     this.db = params.db;
     this.fapi = new BinanceFapiClient(params.breaker);
     this.ringBuffers = params.ringBuffers;
     this.onSnapshot = params.onSnapshot;
     this.onForecast = params.onForecast;
+    this.onSingleAnalysis = params.onSingleAnalysis;
     this.stream = new BinanceFuturesStream((level, msg) => {
       this.db.appendLog(level, "ws-fapi", msg);
     });
@@ -102,7 +114,117 @@ export class FunnelScheduler {
         out[item.symbol] = { p: t.lastPrice, c: t.priceChangePercent };
       }
     }
+    const focusT = this.stream.tickers.get(this.focusedSymbol);
+    if (focusT && focusT.lastPrice > 0) {
+      out[this.focusedSymbol] = { p: focusT.lastPrice, c: focusT.priceChangePercent };
+    }
     return out;
+  }
+
+  getTradableSymbols(): string[] {
+    if (this.tradableSet && this.tradableSet.size > 0) {
+      return Array.from(this.tradableSet).sort();
+    }
+    return Array.from(this.stream.tickers.keys()).sort();
+  }
+
+  getLastSingleAnalysis(): SingleAssetAnalysisBundle | null {
+    return this.lastSingleAnalysis;
+  }
+
+  async setFocusedAsset(
+    rawSymbol: string,
+    interval: SingleAssetInterval
+  ): Promise<{ ok: boolean; error?: string; bundle?: SingleAssetAnalysisBundle | null }> {
+    const sym = rawSymbol.trim().toUpperCase();
+    if (!sym) return { ok: false, error: "Vui lòng nhập mã hợp lệ." };
+    if (!this.tradableSet || this.tradableSet.size === 0) {
+      try {
+        this.exchangeSpecs = await this.fapi.fetchTradablePerpSpecs();
+        this.tradableSet = new Set(this.exchangeSpecs.keys());
+        this.lastExchangeInfoAt = Date.now();
+      } catch {
+        // fallback kiểm tra tickers nếu exchangeInfo tạm lỗi
+      }
+    }
+    if (this.tradableSet && this.tradableSet.size > 0 && !this.tradableSet.has(sym)) {
+      return { ok: false, error: `Mã ${sym} không tồn tại trong danh sách Perpetual USDT-M Binance.` };
+    }
+    this.focusedSymbol = sym;
+    this.focusedInterval = interval;
+    const bundle = await this.analyzeFocusedAsset(sym, interval, true);
+    return { ok: true, bundle };
+  }
+
+  private async analyzeFocusedAsset(
+    sym: string,
+    interval: SingleAssetInterval,
+    forcePullLatest: boolean
+  ): Promise<SingleAssetAnalysisBundle | null> {
+    try {
+      const pull = async (tf: "1d" | "4h" | "1h" | "15m" | "5m", fullLimit: number) => {
+        const rb = this.ringBuffers.get(`${sym}:${tf}`);
+        if (!rb || rb.size < 160) {
+          const bars = await this.fapi.fetchKlines(sym, tf, fullLimit);
+          if (bars.length > 0) this.upsertRingBuffer(sym, tf, bars);
+        } else if (forcePullLatest) {
+          const bars = await this.fapi.fetchKlines(sym, tf, 15);
+          if (bars.length > 0) this.upsertRingBuffer(sym, tf, bars);
+        }
+      };
+
+      await Promise.all([
+        pull(interval, 500),
+        pull("1d", 500),
+        pull("1h", 500),
+        pull("5m", 500),
+      ]);
+
+      let ticker = this.stream.tickers.get(sym);
+      if (!ticker) {
+        const all = await this.fapi.fetch24hrTickers();
+        for (const t of all) this.stream.tickers.set(t.symbol, t);
+        ticker = this.stream.tickers.get(sym);
+      }
+
+      const lastPrice = ticker?.lastPrice ?? this.ringBuffers.get(`${sym}:${interval}`)?.latest()?.close ?? 0;
+      if (!this.openInterestMap.has(sym) && lastPrice > 0) {
+        try {
+          const contracts = await this.fapi.fetchOpenInterestContracts(sym);
+          if (contracts > 0) this.openInterestMap.set(sym, contracts * lastPrice);
+        } catch {
+          // ignore
+        }
+      }
+
+      const mainBars = this.ringBuffers.get(`${sym}:${interval}`)?.toArray() ?? [];
+      const d1Bars = this.ringBuffers.get(`${sym}:1d`)?.toArray() ?? [];
+      const h1Bars = this.ringBuffers.get(`${sym}:1h`)?.toArray() ?? [];
+      const m5Bars = this.ringBuffers.get(`${sym}:5m`)?.toArray() ?? [];
+
+      const bundle = analyzeSingleAsset({
+        symbol: sym,
+        interval,
+        mainBars,
+        d1Bars,
+        h1Bars,
+        m5Bars,
+        lastPrice,
+        change24hPct: ticker?.priceChangePercent ?? 0,
+        quoteVolume24h: ticker?.quoteVolume ?? 0,
+        fundingRatePct: this.fundingMap.get(sym)?.lastFundingRatePct ?? null,
+        openInterestUsd: this.openInterestMap.get(sym) ?? null,
+        spec: this.exchangeSpecs.get(sym),
+      });
+
+      if (bundle) {
+        this.lastSingleAnalysis = bundle;
+        this.onSingleAnalysis?.(bundle);
+      }
+      return bundle;
+    } catch {
+      return this.lastSingleAnalysis;
+    }
   }
 
   getSymbolSpecs(): Map<string, SymbolExchangeSpec> {
@@ -119,6 +241,7 @@ export class FunnelScheduler {
     for (const o of this.db.getOrders(50)) {
       if (o.status === "ACTIVE" || o.status === "PENDING") keep.add(o.symbol);
     }
+    if (this.focusedSymbol) keep.add(this.focusedSymbol);
     if (keep.size === 0) return { removedBuffers: 0, removedForecasts: 0 };
 
     let removedBuffers = 0;
@@ -399,9 +522,38 @@ export class FunnelScheduler {
     this.onSnapshot(finalSnap);
 
     // 7. Chạy Động cơ Dự phóng Đa khung (1D -> 1H -> 5M) & Lưu bảng xếp hạng vào SQLite
+    // Đảm bảo mã đang có lệnh mở (kể cả mở từ trang Mã đơn ngoài Top 40) vẫn nằm trong danh sách đánh giá!
     if (this.lastFilterResult && this.lastFilterResult.cleanAssets.length > 0) {
+      const existingSet = new Set(this.lastFilterResult.cleanAssets.map((a) => a.symbol));
+      const extraAssets: CleanAssetItem[] = [];
+      for (const sym of openOrderSymbols) {
+        if (!existingSet.has(sym)) {
+          const tk = this.stream.tickers.get(sym);
+          if (tk && tk.lastPrice > 0) {
+            extraAssets.push({
+              symbol: sym,
+              sector: CRYPTO_SECTORS[sym.replace(/USDT$/, "")] ?? "Khác",
+              lastPrice: tk.lastPrice,
+              priceChangePercent: tk.priceChangePercent,
+              rsVsBtc24h: 0,
+              quoteVolume24h: tk.quoteVolume,
+              tradesCount24h: tk.count,
+              volatility24hPct: tk.lastPrice > 0 ? ((tk.highPrice - tk.lowPrice) / tk.lastPrice) * 100 : 0,
+              liquidityRankScore: 50,
+              fundingRatePct: this.fundingMap.get(sym)?.lastFundingRatePct ?? null,
+              openInterestUsd: this.openInterestMap.get(sym) ?? null,
+              takerBuyPct1h: this.computeTakerBuyPct1h(sym),
+            });
+          }
+        }
+      }
+      const evalAssets =
+        extraAssets.length > 0
+          ? [...extraAssets, ...this.lastFilterResult.cleanAssets]
+          : this.lastFilterResult.cleanAssets;
+
       const forecast = this.forecastEngine.evaluateAll({
-        cleanAssets: this.lastFilterResult.cleanAssets,
+        cleanAssets: evalAssets,
         ringBuffers: this.ringBuffers,
         config,
         prioritySymbols: new Set(openOrderSymbols),
@@ -432,6 +584,11 @@ export class FunnelScheduler {
         );
       }
       this.onForecast?.(forecast);
+    }
+
+    // Luôn tự động kéo nến & phân tích lại mã đang mở ở trang Phân tích Mã đơn mỗi phút
+    if (this.focusedSymbol) {
+      await this.analyzeFocusedAsset(this.focusedSymbol, this.focusedInterval, true);
     }
 
     return finalSnap;

@@ -38,6 +38,8 @@ export interface PlaceOrderInput {
   tp1Price?: number;
   leverage: number;
   orderType: "MARKET" | "LIMIT";
+  customQty?: number;
+  isManualTerminal?: boolean;
   reason?: string;
 }
 
@@ -344,14 +346,18 @@ export class ExecutionEngine {
     }
     const effectiveRiskPct = lossStreak >= 3 ? config.riskPct * 0.5 : config.riskPct;
     const riskUsd = snap.effectiveRiskCapitalUsdt * (effectiveRiskPct / 100);
-    const slDist = Math.abs(input.entryPrice - input.slPrice);
-    if (slDist <= 0 || input.entryPrice <= 0) {
-      throw new Error("Entry và Stop Loss không hợp lệ.");
+    if (input.entryPrice <= 0) {
+      throw new Error("Giá vào lệnh không hợp lệ.");
+    }
+    const slDist = input.slPrice > 0 ? Math.abs(input.entryPrice - input.slPrice) : 0;
+    const usingCustomQty = typeof input.customQty === "number" && input.customQty > 0;
+    if (!usingCustomQty && slDist <= 0) {
+      throw new Error("Entry và Stop Loss không hợp lệ khi tính khối lượng theo Risk %.");
     }
 
     const lev = Math.max(1, Math.min(20, Math.round(input.leverage)));
     const spec = this.symbolSpecs.get(input.symbol);
-    let qty = riskUsd / slDist;
+    let qty = usingCustomQty ? input.customQty! : riskUsd / slDist;
     // Giới hạn ký quỹ tối đa 95% số dư khả dụng còn lại cho lệnh mới
     const maxNotional = availBalance * 0.95 * lev;
     if (qty * input.entryPrice > maxNotional) {
@@ -369,27 +375,37 @@ export class ExecutionEngine {
         `Giá trị lệnh $${orderNotional.toFixed(2)} nhỏ hơn mức tối thiểu của sàn ($${minNotional}) cho ${input.symbol}.`
       );
     }
-    const quantizedRiskUsd = qty * slDist;
-    if (quantizedRiskUsd > riskUsd * 1.25) {
-      throw new Error(
-        `Sai số làm tròn stepSize khiến rủi ro thực tế ($${quantizedRiskUsd.toFixed(2)}) vượt 1.25x mức cho phép.`
-      );
+    if (!usingCustomQty) {
+      const quantizedRiskUsd = qty * slDist;
+      if (quantizedRiskUsd > riskUsd * 1.25) {
+        throw new Error(
+          `Sai số làm tròn stepSize khiến rủi ro thực tế ($${quantizedRiskUsd.toFixed(2)}) vượt 1.25x mức cho phép.`
+        );
+      }
     }
 
     const entryPriceNorm = spec ? quantizeByStep(input.entryPrice, spec.tickSize, 0) : input.entryPrice;
-    const slPriceNorm = spec ? quantizeByStep(input.slPrice, spec.tickSize, 0) : input.slPrice;
-    const tpPriceNorm = spec ? quantizeByStep(input.tpPrice, spec.tickSize, 0) : input.tpPrice;
+    const slPriceNorm =
+      input.slPrice > 0 ? (spec ? quantizeByStep(input.slPrice, spec.tickSize, 0) : input.slPrice) : 0;
+    const tpPriceNorm =
+      input.tpPrice > 0 ? (spec ? quantizeByStep(input.tpPrice, spec.tickSize, 0) : input.tpPrice) : 0;
 
-    // Kiểm tra logic SL/TP hợp lệ so với giá vào lệnh thực tế ngay lúc bấm
-    if (input.side === "LONG" && (slPriceNorm >= entryPriceNorm || tpPriceNorm <= entryPriceNorm)) {
-      throw new Error(
-        `Giá hiện tại (${entryPriceNorm}) đã vượt ngoài vùng SL (${slPriceNorm}) / TP (${tpPriceNorm}). Từ chối vào lệnh để bảo vệ vốn.`
-      );
+    // Kiểm tra logic SL/TP hợp lệ (nếu có đặt) so với giá vào lệnh thực tế ngay lúc bấm
+    if (input.side === "LONG") {
+      if (slPriceNorm > 0 && slPriceNorm >= entryPriceNorm) {
+        throw new Error(`Stop Loss (${slPriceNorm}) phải thấp hơn giá vào LONG (${entryPriceNorm}).`);
+      }
+      if (tpPriceNorm > 0 && tpPriceNorm <= entryPriceNorm) {
+        throw new Error(`Take Profit (${tpPriceNorm}) phải cao hơn giá vào LONG (${entryPriceNorm}).`);
+      }
     }
-    if (input.side === "SHORT" && (slPriceNorm <= entryPriceNorm || tpPriceNorm >= entryPriceNorm)) {
-      throw new Error(
-        `Giá hiện tại (${entryPriceNorm}) đã vượt ngoài vùng SL (${slPriceNorm}) / TP (${tpPriceNorm}). Từ chối vào lệnh để bảo vệ vốn.`
-      );
+    if (input.side === "SHORT") {
+      if (slPriceNorm > 0 && slPriceNorm <= entryPriceNorm) {
+        throw new Error(`Stop Loss (${slPriceNorm}) phải cao hơn giá vào SHORT (${entryPriceNorm}).`);
+      }
+      if (tpPriceNorm > 0 && tpPriceNorm >= entryPriceNorm) {
+        throw new Error(`Take Profit (${tpPriceNorm}) phải thấp hơn giá vào SHORT (${entryPriceNorm}).`);
+      }
     }
 
     const now = Date.now();
@@ -455,6 +471,7 @@ export class ExecutionEngine {
       metaJson: JSON.stringify({
         orderType: input.orderType,
         sector: input.sector,
+        isManualTerminal: Boolean(input.isManualTerminal),
         reason: input.reason ?? "Thủ công 1-Click",
         liqPrice,
         entryFeeUsd,
@@ -602,6 +619,8 @@ export class ExecutionEngine {
       const curPrice = priceMap.get(order.symbol);
       if (!curPrice || curPrice <= 0) continue;
       const fc = forecastMap.get(order.symbol);
+      const orderMeta = safeParseJson(order.metaJson);
+      const isManualNoAuto = Boolean(orderMeta.isManualTerminal) && !config.autoTradeEnabled;
 
       if (order.status === "PENDING") {
         // Kiểm tra khớp Limit giả lập ở chế độ PAPER
@@ -615,8 +634,9 @@ export class ExecutionEngine {
           continue;
         }
 
-        // Hủy lệnh chờ nếu dự phóng đảo chiều hoặc trôi Entry
+        // Hủy lệnh chờ nếu dự phóng đảo chiều hoặc trôi Entry (không tự hủy lệnh Limit thủ công khi đang tắt Auto)
         if (
+          !isManualNoAuto &&
           fc &&
           (fc.direction !== order.side ||
             fc.triggerState === "CHASE_BLOCKED" ||
@@ -646,10 +666,14 @@ export class ExecutionEngine {
         this.db.upsertOrder(order);
       }
 
-      // Chạm SL hoặc TP ở chế độ PAPER (giữ nguyên SL cấu trúc 1H, không dời SL hòa vốn)
+      // Chạm SL hoặc TP ở chế độ PAPER (giữ nguyên SL cấu trúc 1H, chỉ quét khi SL/TP > 0)
       if (order.mode === "PAPER") {
-        const hitSl = order.side === "LONG" ? curPrice <= order.slPrice : curPrice >= order.slPrice;
-        const hitTp = order.side === "LONG" ? curPrice >= order.tpPrice : curPrice <= order.tpPrice;
+        const hitSl =
+          order.slPrice > 0 &&
+          (order.side === "LONG" ? curPrice <= order.slPrice : curPrice >= order.slPrice);
+        const hitTp =
+          order.tpPrice > 0 &&
+          (order.side === "LONG" ? curPrice >= order.tpPrice : curPrice <= order.tpPrice);
         if (hitSl) {
           await this.closeOrCancelOrder(order.clientOrderId, order.slPrice, "STOP_LOSS", config);
           continue;
@@ -660,9 +684,9 @@ export class ExecutionEngine {
         }
       }
 
-      // 1B. QUẢN TRỊ LỆNH THEO DỰ PHÓNG ĐA KHUNG (Tách bạch: Đảo chiều -> Đóng ngay mọi mức lãi/lỗ; Đi ngang NEUTRAL -> Chỉ chốt khi >= 0.35R)
-      if (fc) {
-        const slDistOrder = Math.abs(order.entryPrice - order.slPrice);
+      // 1B. QUẢN TRỊ LỆNH THEO DỰ PHÓNG ĐA KHUNG (Nếu là lệnh thủ công từ trang Mã đơn và đang tắt Auto thì giữ nguyên theo ý người dùng)
+      if (fc && !isManualNoAuto) {
+        const slDistOrder = order.slPrice > 0 ? Math.abs(order.entryPrice - order.slPrice) : 0;
         const rMultiple =
           slDistOrder > 0
             ? (order.side === "LONG" ? curPrice - order.entryPrice : order.entryPrice - curPrice) / slDistOrder

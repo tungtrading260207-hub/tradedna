@@ -233,23 +233,27 @@ export class BinanceTradeClient {
     // LÁ CHẮN SINH TỬ CHO TIỀN THẬT:
     // Gắn SL & TP cứng; nếu đặt SL thất bại (ví dụ giá giật vượt SL) -> đóng thoát vị thế ngay, tuyệt đối không để chạy trần!
     try {
-      await this.signedRequest(creds, "POST", "/fapi/v1/order", {
-        symbol: params.symbol,
-        side: closeSide,
-        type: "STOP_MARKET",
-        stopPrice: params.slPrice,
-        closePosition: "true",
-        workingType: "MARK_PRICE",
-      });
+      if (params.slPrice > 0) {
+        await this.signedRequest(creds, "POST", "/fapi/v1/order", {
+          symbol: params.symbol,
+          side: closeSide,
+          type: "STOP_MARKET",
+          stopPrice: params.slPrice,
+          closePosition: "true",
+          workingType: "MARK_PRICE",
+        });
+      }
 
-      await this.signedRequest(creds, "POST", "/fapi/v1/order", {
-        symbol: params.symbol,
-        side: closeSide,
-        type: "TAKE_PROFIT_MARKET",
-        stopPrice: params.tpPrice,
-        closePosition: "true",
-        workingType: "MARK_PRICE",
-      });
+      if (params.tpPrice > 0) {
+        await this.signedRequest(creds, "POST", "/fapi/v1/order", {
+          symbol: params.symbol,
+          side: closeSide,
+          type: "TAKE_PROFIT_MARKET",
+          stopPrice: params.tpPrice,
+          closePosition: "true",
+          workingType: "MARK_PRICE",
+        });
+      }
     } catch (slTpErr) {
       if (params.orderType === "MARKET") {
         try {
