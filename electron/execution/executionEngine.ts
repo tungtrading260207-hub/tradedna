@@ -355,7 +355,8 @@ export class ExecutionEngine {
       throw new Error("Entry và Stop Loss không hợp lệ khi tính khối lượng theo Risk %.");
     }
 
-    const lev = Math.max(1, Math.min(20, Math.round(input.leverage)));
+    const maxLevAllowed = input.isManualTerminal ? 150 : 20;
+    const lev = Math.max(1, Math.min(maxLevAllowed, Math.round(input.leverage)));
     const spec = this.symbolSpecs.get(input.symbol);
     let qty = usingCustomQty ? input.customQty! : riskUsd / slDist;
     // Giới hạn ký quỹ tối đa 95% số dư khả dụng còn lại cho lệnh mới

@@ -56,6 +56,25 @@ function formatCompact(v: number): string {
   return v.toFixed(1);
 }
 
+function getMaxLeverageForSymbol(symbol: string): number {
+  const s = symbol.toUpperCase();
+  if (s === "BTCUSDT") return 150;
+  if (s === "ETHUSDT") return 125;
+  if (
+    s === "SOLUSDT" ||
+    s === "BNBUSDT" ||
+    s === "XRPUSDT" ||
+    s === "DOGEUSDT" ||
+    s === "ADAUSDT" ||
+    s === "AVAXUSDT" ||
+    s === "LINKUSDT" ||
+    s === "SUIUSDT"
+  ) {
+    return 75;
+  }
+  return 50;
+}
+
 function toneTextClass(tone: "BULLISH" | "BEARISH" | "NEUTRAL" | "CAUTION"): string {
   if (tone === "BULLISH") return "text-emerald-400";
   if (tone === "BEARISH") return "text-rose-400";
@@ -105,10 +124,17 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
   const [hover3, setHover3] = useState<{ x: number; y: number; idx: number } | null>(null);
   const [hover4, setHover4] = useState<{ x: number; y: number; idx: number } | null>(null);
 
+  const maxLeverage = useMemo(
+    () => getMaxLeverageForSymbol(bundle?.symbol ?? symbolInput),
+    [bundle?.symbol, symbolInput]
+  );
+
   useEffect(() => {
     if (bundle?.symbol) {
       setSymbolInput(bundle.symbol);
       setInterval(bundle.interval);
+      const nextMax = getMaxLeverageForSymbol(bundle.symbol);
+      setLeverage((prev) => Math.min(prev, nextMax));
     }
   }, [bundle?.symbol, bundle?.interval]);
 
@@ -269,13 +295,13 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
     }
   };
 
-  // Helper vẽ SVG chung
-  const W = 440;
-  const H = 180;
+  // Helper vẽ SVG chung (đồng bộ chuẩn ForecastChartCard)
+  const W = 460;
+  const H = 192;
   const padL = 8;
-  const padR = 58;
+  const padR = 64;
   const padT = 8;
-  const padB = 8;
+  const padB = 6;
   const plotW = W - padL - padR;
 
   return (
@@ -344,6 +370,25 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
             <div className="text-[11px] text-muted-foreground">
               Vol 24h: <span className="text-foreground">${formatCompact(bundle.marketInfo.quoteVolume24h)}</span>
             </div>
+            {(() => {
+              const hist = bundle.chart1Chrono.historyBars;
+              const lastV = hist[hist.length - 1]?.volume ?? 0;
+              const ma26V = bundle.chart1Chrono.volMa26[hist.length - 1] ?? 0;
+              const ratio = ma26V > 0 ? lastV / ma26V : 0;
+              const ratioCol =
+                ratio >= 1.5 ? "text-amber-400" : ratio >= 1.0 ? "text-emerald-400" : "text-muted-foreground";
+              return (
+                <div className="text-[11px] text-muted-foreground">
+                  Vol/MA26:{" "}
+                  <span className={`font-bold ${ratioCol}`}>
+                    {ratio > 0 ? `${ratio.toFixed(2)}x` : "—"}
+                  </span>{" "}
+                  <span className="text-[10px]">
+                    ({formatCompact(lastV)} / {formatCompact(ma26V)})
+                  </span>
+                </div>
+              );
+            })()}
             <div className="text-[11px] text-muted-foreground">
               Funding:{" "}
               <span className="text-foreground">
@@ -366,7 +411,7 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
           {/* CỘT TRÁI (8/12): 4 BIỂU ĐỒ CHUYÊN SÂU + AI TỔNG HỢP CHUNG */}
           <div className="space-y-4 xl:col-span-8">
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {/* BIỂU ĐỒ 1: ChronoFractal 30 Nến + POC */}
+              {/* BIỂU ĐỒ 1: ChronoFractal 30 Nến + POC + Basis26 + MTF144 + VOL MA26 */}
               {(() => {
                 const c = bundle.chart1Chrono;
                 const all = [...c.historyBars, ...c.projectedBars];
@@ -380,31 +425,71 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                   if (lo < minP) minP = lo;
                   if (hi > maxP) maxP = hi;
                 }
+                for (const bv of c.basis26) {
+                  if (bv > 0 && Number.isFinite(bv)) {
+                    if (bv < minP) minP = bv;
+                    if (bv > maxP) maxP = bv;
+                  }
+                }
                 const range = maxP - minP || 1;
-                minP -= range * 0.05;
-                maxP += range * 0.05;
+                minP -= range * 0.06;
+                maxP += range * 0.06;
                 const totR = maxP - minP;
-                const priceH = 114;
-                const volTop = padT + priceH + 8;
+                const priceH = 122;
+                const volTop = padT + priceH + 10;
                 const volH = H - volTop - padB;
                 const yOf = (p: number) => padT + ((maxP - p) / totR) * priceH;
                 const stepX = plotW / Math.max(1, all.length);
-                const cw = Math.max(2, Math.min(5, stepX * 0.62));
+                const cw = Math.max(2, Math.min(6, stepX * 0.62));
                 let maxVol = 1;
                 for (const b of all) if (b.volume > maxVol) maxVol = b.volume;
-                const yVol = (v: number) => volTop + volH - (v / maxVol) * volH;
+                for (const mv of c.volMa26) if (mv > maxVol) maxVol = mv;
+                const yVol = (v: number) => volTop + volH - (Math.max(0, v) / maxVol) * volH;
                 const splitIdx = c.historyBars.length;
                 const splitX = padL + splitIdx * stepX;
+
+                // Mây High/Low Band dự phóng
+                let bandPoly = "";
+                if (c.projectedBars.length > 1) {
+                  const up = c.projectedBars.map((b, i) => {
+                    const x = padL + (splitIdx + i + 0.5) * stepX;
+                    const y = yOf(b.highBand ?? b.high);
+                    return `${x.toFixed(1)},${y.toFixed(1)}`;
+                  });
+                  const lo = [...c.projectedBars].reverse().map((b, ri) => {
+                    const i = c.projectedBars.length - 1 - ri;
+                    const x = padL + (splitIdx + i + 0.5) * stepX;
+                    const y = yOf(b.lowBand ?? b.low);
+                    return `${x.toFixed(1)},${y.toFixed(1)}`;
+                  });
+                  bandPoly = [...up, ...lo].join(" ");
+                }
+
+                const basisPath1 = c.basis26
+                  .map((v, i) => (!v || !Number.isFinite(v) ? "" : `${i === 0 ? "M" : "L"} ${(padL + (i + 0.5) * stepX).toFixed(1)} ${yOf(v).toFixed(1)}`))
+                  .filter(Boolean)
+                  .join(" ");
+
+                const volMa26Path = c.volMa26
+                  .map((v, i) => (!Number.isFinite(v) ? "" : `${i === 0 ? "M" : "L"} ${(padL + (i + 0.5) * stepX).toFixed(1)} ${yVol(v).toFixed(1)}`))
+                  .filter(Boolean)
+                  .join(" ");
+
+                const lastHistVol = c.historyBars[c.historyBars.length - 1]?.volume ?? 0;
+                const lastHistMa26 = c.volMa26[c.historyBars.length - 1] ?? 0;
+                const volRatio = lastHistMa26 > 0 ? lastHistVol / lastHistMa26 : 0;
+                const mtfInView = c.waveBasisMtf !== undefined && c.waveBasisMtf >= minP && c.waveBasisMtf <= maxP;
+                const plan = bundle.chiefVerdict.suggestedPlan;
 
                 return (
                   <div className="flex flex-col rounded-xl border border-border bg-transparent p-3">
                     <div className="mb-1 flex flex-wrap items-center justify-between gap-1 text-[11px]">
                       <span className="font-bold text-primary">1. DỰ PHÓNG CHRONOFRACTAL 30 NẾN & POC</span>
                       <span className="font-mono text-[9.5px] text-muted-foreground">
-                        <span className="text-yellow-400">POC</span> • <span className="text-amber-300">Mây 30 nến</span>
+                        <span className="text-orange-400">Basis26</span> • <span className="text-purple-400">MTF144</span> • <span className="text-yellow-400">POC</span>
                       </span>
                       <span className={`font-mono font-bold ${toneTextClass(c.aiVerdict.tone)}`}>
-                        {c.bias} • {c.probability}%
+                        {c.bias} • {c.probability}% ({c.expectedReturnPct >= 0 ? "+" : ""}{c.expectedReturnPct}%)
                       </span>
                     </div>
                     <svg
@@ -420,30 +505,58 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                       }}
                       onMouseLeave={() => setHover1(null)}
                     >
+                      {[0.2, 0.5, 0.8].map((r) => {
+                        const y = padT + priceH * r;
+                        const p = maxP - totR * r;
+                        return (
+                          <g key={`g1-${r}`}>
+                            <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="hsl(222 20% 15%)" strokeDasharray="3 4" strokeWidth="1" />
+                            <text x={W - padR + 4} y={y + 3} fill="hsl(220 15% 58%)" fontSize="8.5" fontFamily="monospace">
+                              {formatPrice(p)}
+                            </text>
+                          </g>
+                        );
+                      })}
                       {c.projectedBars.length > 0 && (
                         <>
-                          <rect x={splitX} y={padT} width={Math.max(0, W - padR - splitX)} height={priceH} fill="hsl(51 100% 50% / 0.04)" />
-                          <line x1={splitX} y1={padT} x2={splitX} y2={padT + priceH} stroke="hsl(51 100% 50% / 0.45)" strokeDasharray="3 3" />
+                          <rect x={splitX} y={padT} width={Math.max(0, W - padR - splitX)} height={priceH} fill="hsl(51 100% 50% / 0.035)" />
+                          {bandPoly && <polygon points={bandPoly} fill="hsl(51 100% 50% / 0.14)" />}
+                          <line x1={splitX} y1={padT} x2={splitX} y2={padT + priceH} stroke="hsl(51 100% 50% / 0.45)" strokeDasharray="4 4" strokeWidth="1" />
                         </>
                       )}
+                      {mtfInView && c.waveBasisMtf && (
+                        <line x1={padL} y1={yOf(c.waveBasisMtf)} x2={W - padR} y2={yOf(c.waveBasisMtf)} stroke="#c084fc" strokeDasharray="5 3" strokeWidth="1" />
+                      )}
+                      {basisPath1 && <path d={basisPath1} fill="none" stroke="#fb923c" strokeWidth="1.15" opacity="0.9" />}
                       {c.pocPrice >= minP && c.pocPrice <= maxP && (
                         <g>
                           <line x1={padL} y1={yOf(c.pocPrice)} x2={W - padR} y2={yOf(c.pocPrice)} stroke="#facc15" strokeDasharray="4 3" strokeWidth="1" opacity="0.75" />
-                          <text x={W - padR + 4} y={yOf(c.pocPrice) + 3} fill="#facc15" fontSize="7.5" fontFamily="monospace">
+                          <text x={padL + 3} y={yOf(c.pocPrice) - 3} fill="#facc15" fontSize="7.5" fontFamily="monospace">
                             POC {formatPrice(c.pocPrice)}
                           </text>
                         </g>
                       )}
+                      {[
+                        { p: plan.entryPrice, col: "#38bdf8", dash: "2 3" },
+                        { p: plan.stopLoss, col: "#f43f5e", dash: "3 3" },
+                        { p: plan.takeProfit3, col: "#22c55e", dash: "3 3" },
+                      ].map(
+                        (lv, li) =>
+                          lv.p >= minP &&
+                          lv.p <= maxP && (
+                            <line key={`ai-${li}`} x1={padL} y1={yOf(lv.p)} x2={W - padR} y2={yOf(lv.p)} stroke={lv.col} strokeDasharray={lv.dash} strokeWidth="0.9" opacity="0.65" />
+                          )
+                      )}
                       {activePositions.map((pos, idx) => (
-                        <g key={`act-${idx}`} opacity="0.85">
+                        <g key={`act-${idx}`} opacity="0.95">
                           {pos.entryPrice >= minP && pos.entryPrice <= maxP && (
-                            <line x1={padL} y1={yOf(pos.entryPrice)} x2={W - padR} y2={yOf(pos.entryPrice)} stroke="#38bdf8" strokeDasharray="3 2" strokeWidth="1" />
+                            <line x1={padL} y1={yOf(pos.entryPrice)} x2={W - padR} y2={yOf(pos.entryPrice)} stroke="#38bdf8" strokeWidth="1.2" />
                           )}
                           {pos.slPrice > 0 && pos.slPrice >= minP && pos.slPrice <= maxP && (
-                            <line x1={padL} y1={yOf(pos.slPrice)} x2={W - padR} y2={yOf(pos.slPrice)} stroke="#f43f5e" strokeDasharray="3 2" strokeWidth="1" />
+                            <line x1={padL} y1={yOf(pos.slPrice)} x2={W - padR} y2={yOf(pos.slPrice)} stroke="#f43f5e" strokeWidth="1.2" />
                           )}
                           {pos.tpPrice > 0 && pos.tpPrice >= minP && pos.tpPrice <= maxP && (
-                            <line x1={padL} y1={yOf(pos.tpPrice)} x2={W - padR} y2={yOf(pos.tpPrice)} stroke="#22c55e" strokeDasharray="3 2" strokeWidth="1" />
+                            <line x1={padL} y1={yOf(pos.tpPrice)} x2={W - padR} y2={yOf(pos.tpPrice)} stroke="#22c55e" strokeWidth="1.2" />
                           )}
                         </g>
                       ))}
@@ -454,7 +567,7 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                           <g key={`c1h-${i}`}>
                             <line x1={cx} y1={yOf(b.high)} x2={cx} y2={yOf(b.low)} stroke={col} strokeWidth="1" />
                             <rect x={cx - cw / 2} y={yOf(Math.max(b.open, b.close))} width={cw} height={Math.max(1.5, yOf(Math.min(b.open, b.close)) - yOf(Math.max(b.open, b.close)))} fill={col} />
-                            <rect x={cx - cw / 2} y={yVol(b.volume)} width={cw} height={Math.max(1, volTop + volH - yVol(b.volume))} fill={col} opacity="0.35" />
+                            <rect x={cx - cw / 2} y={yVol(b.volume)} width={cw} height={Math.max(1, volTop + volH - yVol(b.volume))} fill={col} opacity="0.4" />
                           </g>
                         );
                       })}
@@ -467,21 +580,36 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                           </g>
                         );
                       })}
+                      {volMa26Path && <path d={volMa26Path} fill="none" stroke="#facc15" strokeWidth="0.7" opacity="0.9" />}
+                      <text x={W - padR + 4} y={volTop + 7} fill="#facc15" fontSize="7.2" fontFamily="monospace">
+                        VOL MA26
+                      </text>
+                      <text x={W - padR + 4} y={volTop + 17} fill="hsl(220 15% 78%)" fontSize="7" fontFamily="monospace">
+                        V: {formatCompact(lastHistVol)}
+                      </text>
+                      <text x={W - padR + 4} y={volTop + 26} fill={volRatio >= 1.5 ? "#facc15" : "hsl(220 15% 65%)"} fontSize="6.8" fontFamily="monospace">
+                        MA: {formatCompact(lastHistMa26)} ({volRatio.toFixed(1)}x)
+                      </text>
                       {currentPrice >= minP && currentPrice <= maxP && (
                         <g>
-                          <line x1={padL} y1={yOf(currentPrice)} x2={W - padR} y2={yOf(currentPrice)} stroke="#e2e8f0" strokeDasharray="2 2" strokeWidth="0.8" />
-                          <text x={W - padR + 4} y={yOf(currentPrice) + 3} fill="#f8fafc" fontSize="8.5" fontFamily="monospace">{formatPrice(currentPrice)}</text>
+                          <line x1={padL} y1={yOf(currentPrice)} x2={W - padR} y2={yOf(currentPrice)} stroke="#e2e8f0" strokeDasharray="2 2" strokeWidth="0.85" />
+                          <rect x={W - padR + 2} y={yOf(currentPrice) - 6} width={padR - 4} height={12} rx={2} fill="#090d16" stroke="#94a3b8" strokeWidth="0.6" />
+                          <text x={W - padR + 5} y={yOf(currentPrice) + 3} fill="#f8fafc" fontSize="8" fontFamily="monospace" fontWeight="bold">
+                            {formatPrice(currentPrice)}
+                          </text>
                         </g>
                       )}
                       {hover1 && all[hover1.idx] && (
                         <g pointerEvents="none">
-                          <line x1={hover1.x} y1={padT} x2={hover1.x} y2={H - padB} stroke="rgba(148,163,184,0.5)" strokeDasharray="3 3" />
-                          <line x1={padL} y1={hover1.y} x2={W - padR} y2={hover1.y} stroke="rgba(148,163,184,0.5)" strokeDasharray="3 3" />
-                          <text x={W - padR + 4} y={hover1.y + 3} fill="#facc15" fontSize="8.5" fontFamily="monospace" fontWeight="bold">
+                          <line x1={hover1.x} y1={padT} x2={hover1.x} y2={H - padB} stroke="rgba(148,163,184,0.55)" strokeDasharray="3 3" />
+                          <line x1={padL} y1={hover1.y} x2={W - padR} y2={hover1.y} stroke="rgba(148,163,184,0.55)" strokeDasharray="3 3" />
+                          <rect x={W - padR + 2} y={hover1.y - 6} width={padR - 4} height={12} rx={2} fill="#1e293b" stroke="#facc15" strokeWidth="0.6" />
+                          <text x={W - padR + 5} y={hover1.y + 3} fill="#facc15" fontSize="8" fontFamily="monospace" fontWeight="bold">
                             {formatPrice(maxP - ((hover1.y - padT) / priceH) * totR)}
                           </text>
-                          <text x={padL + 4} y={padT + 10} fill="#f8fafc" fontSize="8" fontFamily="monospace">
-                            {formatTs(all[hover1.idx].openTime)}
+                          <rect x={padL + 2} y={padT + 1} width={Math.min(350, plotW - 4)} height={13} rx={2} fill="rgba(9,13,22,0.88)" />
+                          <text x={padL + 5} y={padT + 10} fill="#f8fafc" fontSize="7.6" fontFamily="monospace">
+                            {formatTs(all[hover1.idx].openTime)} • O:{formatPrice(all[hover1.idx].open)} H:{formatPrice(all[hover1.idx].high)} L:{formatPrice(all[hover1.idx].low)} C:{formatPrice(all[hover1.idx].close)}
                           </text>
                         </g>
                       )}
@@ -541,8 +669,22 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                       }}
                       onMouseLeave={() => setHover2(null)}
                     >
+                      {[0.2, 0.5, 0.8].map((r) => {
+                        const y = padT + plotH * r;
+                        const p = maxP - totR * r;
+                        return (
+                          <g key={`g2-${r}`}>
+                            <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="hsl(222 20% 15%)" strokeDasharray="3 4" strokeWidth="1" />
+                            <text x={W - padR + 4} y={y + 3} fill="hsl(220 15% 58%)" fontSize="8.5" fontFamily="monospace">
+                              {formatPrice(p)}
+                            </text>
+                          </g>
+                        );
+                      })}
                       <path d={pathOf(c.upper2)} fill="none" stroke="#a855f7" strokeDasharray="3 3" strokeWidth="0.9" opacity="0.65" />
                       <path d={pathOf(c.lower2)} fill="none" stroke="#a855f7" strokeDasharray="3 3" strokeWidth="0.9" opacity="0.65" />
+                      <path d={pathOf(c.upper1)} fill="none" stroke="#38bdf8" strokeDasharray="2 3" strokeWidth="0.7" opacity="0.4" />
+                      <path d={pathOf(c.lower1)} fill="none" stroke="#38bdf8" strokeDasharray="2 3" strokeWidth="0.7" opacity="0.4" />
                       <path d={pathOf(c.vwap)} fill="none" stroke="#38bdf8" strokeWidth="1.3" opacity="0.9" />
                       <path d={pathOf(c.basis26)} fill="none" stroke="#fb923c" strokeWidth="1.1" opacity="0.85" />
                       {bars.map((b, i) => {
@@ -634,6 +776,18 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                       }}
                       onMouseLeave={() => setHover3(null)}
                     >
+                      {[0.2, 0.5, 0.8].map((r) => {
+                        const y = padT + plotH * r;
+                        const v = maxV - totR * r;
+                        return (
+                          <g key={`g3-${r}`}>
+                            <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="hsl(222 20% 15%)" strokeDasharray="3 4" strokeWidth="1" />
+                            <text x={W - padR + 4} y={y + 3} fill="hsl(220 15% 58%)" fontSize="8" fontFamily="monospace">
+                              {formatCompact(v)}
+                            </text>
+                          </g>
+                        );
+                      })}
                       <line x1={padL} y1={yOf(0)} x2={W - padR} y2={yOf(0)} stroke="hsl(222 20% 25%)" strokeDasharray="3 3" />
                       <path d={pricePath3} fill="none" stroke="rgba(148,163,184,0.3)" strokeDasharray="2 2" strokeWidth="1" />
                       <path d={cvdPath} fill="none" stroke="#34d399" strokeWidth="1.5" />
@@ -717,6 +871,18 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                       }}
                       onMouseLeave={() => setHover4(null)}
                     >
+                      {[0.2, 0.5, 0.8].map((r) => {
+                        const y = padT + plotH * r;
+                        const v = maxV - totR * r;
+                        return (
+                          <g key={`g4-${r}`}>
+                            <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="hsl(222 20% 15%)" strokeDasharray="3 4" strokeWidth="1" />
+                            <text x={W - padR + 4} y={y + 3} fill="hsl(220 15% 58%)" fontSize="8" fontFamily="monospace">
+                              {v.toFixed(0)}
+                            </text>
+                          </g>
+                        );
+                      })}
                       <line x1={padL} y1={zeroY} x2={W - padR} y2={zeroY} stroke="hsl(222 20% 25%)" strokeDasharray="3 3" />
                       {vals.map((v, i) => {
                         const cx = padL + (i + 0.5) * stepX;
@@ -853,19 +1019,37 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
               </div>
 
               {/* Đòn bẩy */}
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-muted-foreground">Đòn bẩy (Leverage)</span>
+                  <span className="text-muted-foreground">Đòn bẩy (Tối đa {maxLeverage}x)</span>
                   <span className="font-mono font-bold text-primary">{leverage}x</span>
                 </div>
                 <input
                   type="range"
                   min={1}
-                  max={20}
-                  value={leverage}
+                  max={maxLeverage}
+                  value={Math.min(leverage, maxLeverage)}
                   onChange={(e) => setLeverage(Number(e.target.value))}
                   className="w-full accent-primary"
                 />
+                <div className="flex flex-wrap gap-1 font-mono text-[10px]">
+                  {[10, 20, 50, 100, maxLeverage]
+                    .filter((v, idx, arr) => v <= maxLeverage && arr.indexOf(v) === idx)
+                    .map((lv) => (
+                      <button
+                        key={`lv-${lv}`}
+                        type="button"
+                        onClick={() => setLeverage(lv)}
+                        className={`rounded border px-2 py-0.5 transition ${
+                          leverage === lv
+                            ? "border-primary text-primary"
+                            : "border-border text-muted-foreground hover:border-primary/60 hover:text-foreground"
+                        }`}
+                      >
+                        {lv === maxLeverage ? `Max ${lv}x` : `${lv}x`}
+                      </button>
+                    ))}
+                </div>
               </div>
 
               {/* Giá vào lệnh */}
