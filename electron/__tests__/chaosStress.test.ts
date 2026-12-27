@@ -303,13 +303,9 @@ describe("Bước 5 — Chaos Simulation & Stress Test 24/7", () => {
         ["ETHUSDT", 2550],
       ]);
 
-      // Chu kỳ 1: ETHUSDT LIMIT bị hủy ngay; BTCUSDT chưa đóng (mới 1/2 chu kỳ)
-      let snap = await engine.processCycle({ priceMap, forecast: flipForecast, config: cfg });
+      // Dự phóng 1H+5M đảo chiều -> tự thoát ngay lập tức và hủy ETHUSDT LIMIT bị trôi Entry
+      const snap = await engine.processCycle({ priceMap, forecast: flipForecast, config: cfg });
       expect(snap.pendingCount).toBe(0);
-      expect(snap.activeCount).toBe(1);
-
-      // Chu kỳ 2: Xác nhận đủ 2 chu kỳ đảo chiều liên tiếp -> tự thoát FORECAST_FLIP_EXIT
-      snap = await engine.processCycle({ priceMap, forecast: flipForecast, config: cfg });
       expect(snap.activeCount).toBe(0);
       expect(snap.totalClosedTrades).toBe(1);
     } finally {

@@ -14,7 +14,8 @@ release/
 .env
 .env.*
 
-# Logs & OS
+# Logs & OS & Research cache
 *.log
 .DS_Store
 Thumbs.db
+scripts/.research-cache/

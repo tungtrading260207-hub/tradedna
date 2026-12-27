@@ -146,6 +146,7 @@ async function runLivePricePulse(): Promise<void> {
   if (!running || !db || !funnel || liveTickInFlight) return;
   liveTickInFlight = true;
   try {
+    await funnel.ensureFreshPricesFallback();
     const prices = funnel.getLivePricesRecord();
     if (Object.keys(prices).length === 0) return;
 

@@ -25,6 +25,7 @@ export interface ExecutionSnapshot {
 
 export interface PlaceOrderInput {
   symbol: string;
+  sector?: string;
   side: "LONG" | "SHORT";
   entryPrice: number;
   slPrice: number;
@@ -49,10 +50,6 @@ export class ExecutionEngine {
   private usdtVndRate = 25_500;
   private symbolSpecs = new Map<string, SymbolExchangeSpec>();
   private readonly livePnlCache = new Map<string, number>();
-
-  // Bộ đệm đếm số chu kỳ liên tiếp dự phóng đảo chiều hoặc đi ngang/hết sóng
-  private readonly flipCounter = new Map<string, number>();
-  private readonly profitExhaustCounter = new Map<string, number>();
 
   constructor(db: LocalDatabase, tradeBreaker: CircuitBreaker, customTradeClient?: BinanceTradeClient) {
     this.db = db;
@@ -175,7 +172,6 @@ export class ExecutionEngine {
           });
           this.db.upsertOrder(ord);
           this.livePnlCache.delete(ord.clientOrderId);
-          this.flipCounter.delete(ord.clientOrderId);
           this.db.appendLog(
             ord.pnl >= 0 ? "INFO" : "WARN",
             "reconcile",
@@ -312,7 +308,15 @@ export class ExecutionEngine {
       throw new Error("Số dư USDT khả dụng quá thấp để mở vị thế.");
     }
 
-    const riskUsd = balance * (config.riskPct / 100);
+    // Tự động giảm nửa rủi ro (2% -> 1%) nếu chuỗi thua liên tiếp >= 3 lệnh gần nhất
+    let lossStreak = 0;
+    for (const co of snap.closedOrders) {
+      if (co.status !== "CLOSED") continue;
+      if (co.pnl <= 0) lossStreak++;
+      else break;
+    }
+    const effectiveRiskPct = lossStreak >= 3 ? config.riskPct * 0.5 : config.riskPct;
+    const riskUsd = balance * (effectiveRiskPct / 100);
     const slDist = Math.abs(input.entryPrice - input.slPrice);
     if (slDist <= 0 || input.entryPrice <= 0) {
       throw new Error("Entry và Stop Loss không hợp lệ.");
@@ -409,6 +413,7 @@ export class ExecutionEngine {
       updatedAt: now,
       metaJson: JSON.stringify({
         orderType: input.orderType,
+        sector: input.sector,
         reason: input.reason ?? "Thủ công 1-Click",
         liqPrice,
         entryFeeUsd,
@@ -488,8 +493,6 @@ export class ExecutionEngine {
       closeReason: reason,
     });
     this.db.upsertOrder(order);
-    this.flipCounter.delete(order.clientOrderId);
-    this.profitExhaustCounter.delete(order.clientOrderId);
     this.livePnlCache.delete(order.clientOrderId);
 
     if (order.mode === "PAPER") {
@@ -569,65 +572,18 @@ export class ExecutionEngine {
       const roundedPnl = Math.round(unrealizedGross * 100) / 100;
       this.livePnlCache.set(order.clientOrderId, roundedPnl);
 
-      const meta = safeParseJson(order.metaJson);
-      const tp1Price = typeof meta.tp1Price === "number" ? meta.tp1Price : 0;
-      const breakevenMoved = Boolean(meta.breakevenMoved);
-
-      // 1A. TỰ ĐỘNG DỜI SL VỀ HÒA VỐN KHI CHẠM TP1 (áp dụng cả PAPER và LIVE, giữ nguyên 100% khối lượng)
-      if (!breakevenMoved && tp1Price > 0) {
-        const hitTp1 = order.side === "LONG" ? curPrice >= tp1Price : curPrice <= tp1Price;
-        if (hitTp1) {
-          const spec = this.symbolSpecs.get(order.symbol);
-          const rawBe = order.side === "LONG" ? order.entryPrice * 1.0012 : order.entryPrice * 0.9988;
-          const bePrice = spec ? quantizeByStep(rawBe, spec.tickSize, 0) : Number(rawBe.toPrecision(6));
-          let movedOk = true;
-          if (order.mode === "LIVE" && this.credentials) {
-            try {
-              await this.tradeClient.replaceStopLossOrder(this.credentials, {
-                symbol: order.symbol,
-                side: order.side,
-                newSlPrice: bePrice,
-              });
-            } catch (err) {
-              movedOk = false;
-              this.db.appendLog(
-                "WARN",
-                "execution",
-                `[LIVE] Không dời được SL hòa vốn cho ${order.symbol}: ${err instanceof Error ? err.message : String(err)}`
-              );
-            }
-          }
-          if (movedOk) {
-            order.slPrice = bePrice;
-            order.updatedAt = Date.now();
-            order.metaJson = JSON.stringify({ ...meta, breakevenMoved: true });
-            this.db.upsertOrder(order);
-            this.db.appendLog(
-              "INFO",
-              "execution",
-              `[BREAKEVEN] ${order.symbol} đã chạm TP1 (${tp1Price}) → Dời SL về Hòa vốn @ ${bePrice}`
-            );
-          }
-        }
-      }
-
       if (persistActivePnl) {
         order.pnl = roundedPnl;
         order.updatedAt = Date.now();
         this.db.upsertOrder(order);
       }
 
-      // Chạm SL hoặc TP ở chế độ PAPER
+      // Chạm SL hoặc TP ở chế độ PAPER (giữ nguyên SL cấu trúc 1H, không dời SL hòa vốn)
       if (order.mode === "PAPER") {
         const hitSl = order.side === "LONG" ? curPrice <= order.slPrice : curPrice >= order.slPrice;
         const hitTp = order.side === "LONG" ? curPrice >= order.tpPrice : curPrice <= order.tpPrice;
         if (hitSl) {
-          await this.closeOrCancelOrder(
-            order.clientOrderId,
-            order.slPrice,
-            breakevenMoved ? "BREAKEVEN_STOP" : "STOP_LOSS",
-            config
-          );
+          await this.closeOrCancelOrder(order.clientOrderId, order.slPrice, "STOP_LOSS", config);
           continue;
         }
         if (hitTp) {
@@ -636,9 +592,13 @@ export class ExecutionEngine {
         }
       }
 
-      // 1B. QUẢN TRỊ LỆNH THEO DỰ PHÓNG ĐA KHUNG 30 PHIÊN (Chốt toàn bộ khi hết sóng/đi ngang hoặc đảo chiều)
+      // 1B. QUẢN TRỊ LỆNH THEO DỰ PHÓNG ĐA KHUNG (Tách bạch: Đảo chiều -> Đóng ngay mọi mức lãi/lỗ; Đi ngang NEUTRAL -> Chỉ chốt khi >= 0.35R)
       if (fc) {
-        const isInProfit = roundedPnl > 0 || breakevenMoved;
+        const slDistOrder = Math.abs(order.entryPrice - order.slPrice);
+        const rMultiple =
+          slDistOrder > 0
+            ? (order.side === "LONG" ? curPrice - order.entryPrice : order.entryPrice - curPrice) / slDistOrder
+            : 0;
         const remainingRoomPct =
           fc.projectedTarget1H > 0 && curPrice > 0
             ? ((order.side === "LONG" ? fc.projectedTarget1H - curPrice : curPrice - fc.projectedTarget1H) /
@@ -648,49 +608,64 @@ export class ExecutionEngine {
         const is5mNotSupporting = fc.tf5m !== null && fc.tf5m.bias !== order.side;
         const is1hFlatOrExhausted = fc.direction === "NEUTRAL" || (remainingRoomPct < 0.5 && is5mNotSupporting);
 
-        const isOpposite1hMod = fc.direction !== "NEUTRAL" && fc.direction !== order.side && fc.tf1h.probability >= 55;
-        const isOpposite1hStrong = fc.direction !== "NEUTRAL" && fc.direction !== order.side && fc.tf1h.probability >= 60;
+        const isOpposite1h = fc.direction !== "NEUTRAL" && fc.direction !== order.side && fc.tf1h.probability >= 58;
         const isOpposite5m = fc.tf5m !== null && fc.tf5m.bias !== "NEUTRAL" && fc.tf5m.bias !== order.side;
+        const smartBias = typeof fc.smartBias === "number" ? fc.smartBias : 0;
+        const isSmartAgainst =
+          (order.side === "LONG" && smartBias <= -0.4) || (order.side === "SHORT" && smartBias >= 0.4);
 
-        // Kịch bản 1 & 2: Đang có lãi -> nếu dự phóng đi ngang/hết dư địa hoặc đảo chiều -> đóng toàn bộ lệnh chốt lời!
-        if (isInProfit && (is1hFlatOrExhausted || (isOpposite1hMod && isOpposite5m))) {
-          const exCount = (this.profitExhaustCounter.get(order.clientOrderId) ?? 0) + 1;
-          this.profitExhaustCounter.set(order.clientOrderId, exCount);
-          if (exCount >= 2) {
-            const closeReason = isOpposite1hMod
-              ? "FORECAST_PROFIT_PROTECT_EXIT (Chốt lời do dự phóng đảo chiều)"
-              : "FORECAST_FLAT_PROFIT_EXIT (Chốt lời do dự phóng đi ngang/hết sóng)";
-            await this.closeOrCancelOrder(order.clientOrderId, curPrice, closeReason, config);
-            continue;
-          }
-        } else {
-          this.profitExhaustCounter.set(order.clientOrderId, 0);
+        // Kịch bản 1: Đảo chiều thực sự hoặc Cá mập xả ngược -> Đóng NGAY bất kể đang lãi ít hay đang lỗ!
+        if ((isOpposite1h && isOpposite5m) || (isSmartAgainst && is5mNotSupporting)) {
+          const reason =
+            roundedPnl > 0
+              ? "FORECAST_PROFIT_PROTECT_EXIT (Chốt bảo toàn do dự phóng/Cá mập đảo chiều)"
+              : "FORECAST_FLIP_EXIT (Cắt lỗ sớm do dự phóng/Cá mập đảo chiều)";
+          await this.closeOrCancelOrder(order.clientOrderId, curPrice, reason, config);
+          continue;
         }
 
-        // Kịch bản 3: Đang lỗ -> nếu cả 1H + 5M đảo chiều mạnh 2 chu kỳ -> thoát sớm giảm lỗ
-        if (!isInProfit && isOpposite1hStrong && isOpposite5m) {
-          const count = (this.flipCounter.get(order.clientOrderId) ?? 0) + 1;
-          this.flipCounter.set(order.clientOrderId, count);
-          if (count >= 2) {
-            await this.closeOrCancelOrder(
-              order.clientOrderId,
-              curPrice,
-              "FORECAST_FLIP_EXIT (Đảo chiều 1H+5M 2 chu kỳ)",
-              config
-            );
-          }
-        } else {
-          this.flipCounter.set(order.clientOrderId, 0);
+        // Kịch bản 2: Dự phóng đi ngang / hết sóng (NEUTRAL) -> Chỉ chốt lời khi đã đạt biên lãi thực >= 0.35R
+        if (rMultiple >= 0.35 && is1hFlatOrExhausted) {
+          await this.closeOrCancelOrder(
+            order.clientOrderId,
+            curPrice,
+            "FORECAST_FLAT_PROFIT_EXIT (Chốt lời >= 0.35R do dự phóng đi ngang/hết sóng)",
+            config
+          );
+          continue;
         }
       }
     }
 
-    // 2. Chế độ Tự động hoàn toàn (Full-Auto) — luôn dùng giá live tức thời tại giây khớp lệnh
-    if (config.autoTradeEnabled && forecast) {
+    // 2. Chế độ Tự động hoàn toàn (Full-Auto) — Chống dồn ngành (Max 1/ngành), Cooldown 6h sau lệnh lỗ & Regime Shield
+    if (config.autoTradeEnabled && forecast && !forecast.marketRegimeBlocked) {
+      const recentAll = this.db.getOrders(100);
+      const activeOrders = recentAll.filter((o) => o.status === "ACTIVE" || o.status === "PENDING");
+      const activeSectors = new Set(
+        activeOrders
+          .map((o) => String(safeParseJson(o.metaJson).sector ?? ""))
+          .filter((s) => s.length > 0)
+      );
+      const cooldownMs = 6 * 3600_000;
+      const nowMs = Date.now();
+
       for (const item of forecast.items) {
         if (item.triggerState !== "GOLDEN_TRIGGER") continue;
         if (item.tier !== "S-TIER" && item.tier !== "A-TIER") continue;
         if (item.direction === "NEUTRAL") continue;
+
+        // Chống dồn ngành: tối đa 1 lệnh mỗi ngành tại cùng thời điểm
+        if (item.sector && activeSectors.has(item.sector)) {
+          continue;
+        }
+
+        // Cooldown 6 giờ nếu mã vừa đóng lỗ
+        const recentLoss = recentAll.find(
+          (o) => o.symbol === item.symbol && o.status === "CLOSED" && o.pnl < 0 && nowMs - o.updatedAt < cooldownMs
+        );
+        if (recentLoss) {
+          continue;
+        }
 
         const livePrice = priceMap.get(item.symbol) ?? item.lastPrice;
         const liveDriftPct =
@@ -705,6 +680,7 @@ export class ExecutionEngine {
           await this.placeOrder(
             {
               symbol: item.symbol,
+              sector: item.sector,
               side: item.direction,
               entryPrice: livePrice,
               slPrice: item.stopLoss,
@@ -716,6 +692,7 @@ export class ExecutionEngine {
             },
             config
           );
+          if (item.sector) activeSectors.add(item.sector);
         } catch {
           // Dừng im lặng nếu chạm giới hạn lệnh mở hoặc trùng mã
           break;

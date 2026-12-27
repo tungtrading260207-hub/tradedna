@@ -1,4 +1,5 @@
 import type { Kline } from "./marketEngine";
+import { computeCVDHistorical, detectTrueCvdDivergences } from "./superIndicatorMath";
 import { calculateTachyonAnalytics } from "./tachyon";
 import { computeWaveStructurePro } from "./wave-structure";
 
@@ -71,6 +72,7 @@ export interface ChronoAnalysisResult {
   consensusRatio?: number;
   isTripleWaveAligned?: boolean;
   waveMasterIndex?: number;
+  smartBias?: number;
 }
 
 export interface ChronoAnalysisOptions {
@@ -1055,6 +1057,7 @@ export function runQuantumKineticFractal30(
   let tachyonTargetUpside: number | undefined;
   let tachyonFlow1w: number | undefined;
   let smartMoneyInflow: number | undefined;
+  let smartBias = 0;
 
   let waveFastUp: boolean | undefined;
   let waveBasisUp: boolean | undefined;
@@ -1073,7 +1076,21 @@ export function runQuantumKineticFractal30(
         tachyonTargetUpside = parseFloat(tachyon.targetUpside.toFixed(2));
         tachyonFlow1w = parseFloat(tachyon.flow1w.toFixed(2));
         smartMoneyInflow = parseFloat(tachyon.smartMoneyInflow.toFixed(2));
+        if (tachyon.whaleStatus?.action === "WHALE_ACCUMULATION") smartBias += 0.4;
+        if (tachyon.whaleStatus?.action === "WHALE_DISTRIBUTION") smartBias -= 0.4;
+        if (tachyon.absorptionStatus?.type === "BEAR_TRAP") smartBias += 0.4;
+        if (tachyon.absorptionStatus?.type === "BULL_TRAP") smartBias -= 0.4;
       }
+      const cvdArr = computeCVDHistorical(analysisBars);
+      const divs = detectTrueCvdDivergences(analysisBars, cvdArr);
+      for (let d = divs.length - 1; d >= Math.max(0, divs.length - 6); d--) {
+        if (divs[d]) {
+          smartBias += divs[d]!.type.includes("BULLISH") ? 0.3 : -0.3;
+          break;
+        }
+      }
+      const cvdUp = cvdArr.length >= 6 ? cvdArr[cvdArr.length - 1] > cvdArr[cvdArr.length - 6] : false;
+      smartBias += cvdUp ? 0.15 : -0.15;
     } catch (e) {}
 
     try {
@@ -1111,10 +1128,11 @@ export function runQuantumKineticFractal30(
   const tachyonFlowNorm = Math.max(-1.0, Math.min(1.0, (tachyonFlow1w ?? 0) / 100.0));
   const macroMom = waveMasterNorm * 0.50 + waveMtfBias + tachyonFlowNorm * 0.20;
 
-  // Tổng hợp Bayesian Prior thích ứng theo đặc thù tài sản (Crypto vs VN)
+  // Tổng hợp Bayesian Prior thích ứng theo đặc thù tài sản + Cộng hưởng dòng tiền Cá mập/CVD
   let momentumPrior = isCrypto
     ? (microMom * 0.40 + macroMom * 0.60)
     : (microMom * 0.45 + macroMom * 0.55);
+  momentumPrior = Math.max(-1.0, Math.min(1.0, momentumPrior + smartBias * 0.45));
 
   // Độ giãn giá khỏi trục cơ sở SMA20 (Mean-Reversion Stretch Factor)
   let sum20 = 0;
@@ -1422,9 +1440,9 @@ export function runQuantumKineticFractal30(
       return { bars: projected, avgReturn };
     };
 
-    // Kịch bản 1: Chủ đạo (Dominant Path - 30 nến)
+    // Kịch bản 1: Chủ đạo (Dominant Path - 30 nến) — Tính xác suất đồng thuận thật, không ép sàn giả
     const domRes = generateCandleSeries(dominantMatches, "DOMINANT");
-    const domProb = Math.min(88, Math.max(55, Math.round((dominantMatches.length / filteredMatches.length) * 100)));
+    const domProb = Math.min(95, Math.round((dominantMatches.length / Math.max(1, filteredMatches.length)) * 100));
 
     const sniperBadge = convictionTier === "ROYAL_SNIPER"
       ? " 👑 [KÈO VÀNG PHÁO THỦ: 3 TRỤC SÓNG ĐỒNG THUẬN (~61% - 63%)]"
@@ -1437,9 +1455,9 @@ export function runQuantumKineticFractal30(
       name: isBullDominant
         ? `Kịch Bản Chủ Đạo: Tiếp Diễn Đà Tăng (${futureK} Nến)${sniperBadge}`
         : `Kịch Bản Chủ Đạo: Phân Phối Tiếp Diễn (${futureK} Nến)${sniperBadge}`,
-      probability: convictionTier === "ROYAL_SNIPER" ? Math.max(domProb, 82) : domProb,
+      probability: domProb,
       color: isBullDominant ? "#00F2FE" : "#FF0844",
-      expectedReturnPct: parseFloat(domRes.avgReturn.toFixed(2)),
+      expectedReturnPct: parseFloat((domRes.avgReturn + smartBias * 0.8).toFixed(2)),
       bars: domRes.bars,
       description: convictionTier === "ROYAL_SNIPER"
         ? `ĐỘ HỘI TỤ ĐỈNH CAO: 3 trục sóng Wave Structure Pro (F13, B26, M144) đồng thuận ${isBullDominant ? 'Uptrend' : 'Downtrend'} tuyệt đối kết hợp hơn ${(consensusRatio * 100).toFixed(0)}% mẫu Ký ức Fractal đồng pha.`
@@ -1517,7 +1535,8 @@ export function runQuantumKineticFractal30(
     // Cấp độ Hội tụ Định lượng & Bắn Tỉa
     convictionTier,
     consensusRatio: parseFloat(consensusRatio.toFixed(2)),
-    isTripleWaveAligned
+    isTripleWaveAligned,
+    smartBias: parseFloat(smartBias.toFixed(3))
   };
 }
 

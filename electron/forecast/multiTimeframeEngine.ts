@@ -53,6 +53,8 @@ export interface ForecastRankingItem {
   openInterestUsd: number | null;
   takerBuyPct1h: number | null;
   rsVsBtc24h: number;
+  smartBias?: number;
+  pocPrice?: number;
   updatedAt: number;
 }
 
@@ -61,6 +63,7 @@ export interface ForecastSnapshot {
   goldenTriggerCount: number;
   waitingPullbackCount: number;
   sTierCount: number;
+  marketRegimeBlocked?: boolean;
   items: ForecastRankingItem[];
   evaluatedAt: number;
 }
@@ -108,6 +111,8 @@ interface CachedTfAnalysis {
   waveBasisMtf?: number;
   convictionTier?: "ROYAL_SNIPER" | "HIGH_CONVICTION" | "STANDARD";
   isTripleWaveAligned?: boolean;
+  isLowConfidence?: boolean;
+  smartBias?: number;
   summary: TimeframeForecastSummary;
   dominantBars: ProjectedKline[];
 }
@@ -220,14 +225,44 @@ export class MultiTimeframeForecastEngine {
       if (statePriority[b.triggerState] !== statePriority[a.triggerState]) {
         return statePriority[b.triggerState] - statePriority[a.triggerState];
       }
+      // Ưu tiên kèo có tỷ lệ R:R hiệu dụng * Xác suất 1H cao hơn để vốn dồn vào kèo lãi dày nhất
+      const aExpect =
+        (a.effectiveRRAtCurrentPrice > 0 ? a.effectiveRRAtCurrentPrice : a.riskRewardRatio) *
+        (a.tf1h.probability / 100);
+      const bExpect =
+        (b.effectiveRRAtCurrentPrice > 0 ? b.effectiveRRAtCurrentPrice : b.riskRewardRatio) *
+        (b.tf1h.probability / 100);
+      if (Math.abs(bExpect - aExpect) > 0.15) {
+        return bExpect - aExpect;
+      }
       return b.score - a.score;
     });
+
+    // Lá chắn Chế độ Thị trường (Regime Shield): đo độ thẳng xu hướng BTC 24h & tỷ lệ mã đi ngang
+    let btcEfficiency24h: number | null = null;
+    const btcRb1h = params.ringBuffers.get("BTCUSDT:1h");
+    if (btcRb1h && btcRb1h.size >= 25) {
+      const btcBars = btcRb1h.toArray().slice(-25);
+      const p0 = btcBars[0].close;
+      const p1 = btcBars[btcBars.length - 1].close;
+      let pathSum = 0;
+      for (let k = 1; k < btcBars.length; k++) {
+        pathSum += Math.abs(btcBars[k].close - btcBars[k - 1].close);
+      }
+      btcEfficiency24h = pathSum > 0 ? Math.abs(p1 - p0) / pathSum : 0;
+    }
+    const neutralCount = results.filter((r) => r.direction === "NEUTRAL").length;
+    const neutralRatio = results.length > 0 ? neutralCount / results.length : 0;
+    const marketRegimeBlocked =
+      (btcEfficiency24h !== null && btcEfficiency24h < 0.15) ||
+      (results.length >= 10 && neutralRatio > 0.75);
 
     return {
       evaluatedCount: results.length,
       goldenTriggerCount: results.filter((r) => r.triggerState === "GOLDEN_TRIGGER").length,
       waitingPullbackCount: results.filter((r) => r.triggerState === "WAITING_PULLBACK").length,
       sTierCount: results.filter((r) => r.tier === "S-TIER").length,
+      marketRegimeBlocked,
       items: results,
       evaluatedAt: now,
     };
@@ -372,8 +407,11 @@ export class MultiTimeframeForecastEngine {
       waveBasisMtf: analysis.waveBasisMtf,
       convictionTier: analysis.convictionTier,
       isTripleWaveAligned: analysis.isTripleWaveAligned,
+      isLowConfidence: analysis.isLowConfidence,
+      smartBias: analysis.smartBias ?? 0,
       summary: {
-        bias: resolveBias(dom.expectedReturnPct, biasThresholdPct),
+        // Tôn trọng cầu dao an toàn isLowConfidence: không phát tín hiệu hướng khi lịch sử phân hóa
+        bias: analysis.isLowConfidence ? "NEUTRAL" : resolveBias(dom.expectedReturnPct, biasThresholdPct),
         probability: Math.round(dom.probability * 10) / 10,
         expectedReturnPct: Math.round(dom.expectedReturnPct * 100) / 100,
         regime: analysis.smcStructure || "NEUTRAL",
@@ -419,11 +457,22 @@ export class MultiTimeframeForecastEngine {
       const maxWick = Math.max(...wicksHigh);
       const safetyBuffer = ((maxWick - minWick) / projBars.length) * 0.5;
 
-      const minSlGap = Math.max(curPrice * 0.012, ana1h.atrNow * 1.2);
+      const minSlGap = Math.max(curPrice * 0.015, ana1h.atrNow * 1.8);
       const maxSlGap = curPrice * 0.08;
 
+      // Điểm vào lệnh tối ưu lấy từ vùng đỉnh/đáy dự phóng khung 5M (nếu nằm trong biên độ 2.2% quanh giá hiện tại)
+      const bars5m = ana5m?.dominantBars ?? [];
+      let entry5mExtreme = curPrice;
+      if (bars5m.length > 0) {
+        const bodies5m = bars5m.map((b) => (isLong ? Math.min(b.open, b.close) : Math.max(b.open, b.close)));
+        const ext = isLong ? Math.min(...bodies5m) : Math.max(...bodies5m);
+        if (ext > 0 && Math.abs(curPrice - ext) <= curPrice * 0.022) {
+          entry5mExtreme = ext;
+        }
+      }
+
       if (isLong) {
-        entry = minBody > 0 && minBody <= curPrice * 1.015 ? minBody : curPrice;
+        entry = entry5mExtreme <= curPrice ? entry5mExtreme : minBody > 0 && minBody <= curPrice * 1.015 ? minBody : curPrice;
         tp3 = maxBody > entry ? maxBody : entry * 1.06;
         tp1 = entry + (tp3 - entry) * 0.382;
         tp2 = entry + (tp3 - entry) * 0.618;
@@ -431,7 +480,7 @@ export class MultiTimeframeForecastEngine {
         const gap = Math.max(minSlGap, Math.min(maxSlGap, entry - rawSl));
         sl = entry - gap;
       } else {
-        entry = maxBody > 0 && maxBody >= curPrice * 0.985 ? maxBody : curPrice;
+        entry = entry5mExtreme >= curPrice ? entry5mExtreme : maxBody > 0 && maxBody >= curPrice * 0.985 ? maxBody : curPrice;
         tp3 = minBody > 0 && minBody < entry ? minBody : entry * 0.94;
         tp1 = entry - (entry - tp3) * 0.382;
         tp2 = entry - (entry - tp3) * 0.618;
@@ -446,15 +495,12 @@ export class MultiTimeframeForecastEngine {
     const rr = risk > 0 ? Math.round((reward / risk) * 100) / 100 : 1.0;
     const slDistancePct = entry > 0 ? Math.round((risk / entry) * 10000) / 100 : 3.5;
 
-    // Công thức chuẩn computeCryptoSafeLeverage của mrtungdna (orderRisk.ts)
-    const atrPct = curPrice > 0 ? (ana1h.atrNow / curPrice) * 100 : 1.5;
-    const dynamicBuffer = Math.max(1.5, atrPct);
-    const mmrPct = 1.0;
-    const totalRiskBuffer = slDistancePct + dynamicBuffer + mmrPct;
+    // Tính đòn bẩy khớp sát giá vốn ký quỹ khi dính SL (chỉ đệm 0.6% cho MMR 0.5% + phí, không cộng đúp ATR)
+    const totalRiskBuffer = slDistancePct + 0.6;
     let optimalLeverage = Math.max(1, Math.min(20, Math.floor(100 / Math.max(1, totalRiskBuffer))));
     while (optimalLeverage > 1) {
       const liq = getLiquidation(entry, optimalLeverage, tradeDir);
-      const minSafeDist = Math.abs(sl) * 0.015;
+      const minSafeDist = Math.abs(sl) * 0.005;
       const isSafe = isLong ? liq <= sl - minSafeDist : liq >= sl + minSafeDist;
       if (isSafe) break;
       optimalLeverage--;
@@ -492,7 +538,7 @@ export class MultiTimeframeForecastEngine {
       else if (!isLong && asset.takerBuyPct1h <= 48) score += 8;
     }
 
-    score += Math.min(10, rr * 4);
+    score += Math.min(20, (effectiveRR > 0 ? effectiveRR : rr) * 5);
     if (direction !== "NEUTRAL") {
       if ((isLong && asset.rsVsBtc24h > 0) || (!isLong && asset.rsVsBtc24h < 0)) {
         score += 5;
@@ -520,6 +566,17 @@ export class MultiTimeframeForecastEngine {
       rr >= config.minRiskRewardRatio;
 
     const pastTp1 = isLong ? curPrice >= tp1 : curPrice <= tp1;
+    const smartBias = ana1h.smartBias ?? 0;
+    const is1dAligned = direction !== "NEUTRAL" && ana1d.summary.bias === direction;
+    const isRsLeader =
+      direction !== "NEUTRAL" &&
+      ((isLong && asset.rsVsBtc24h >= 1.5) || (!isLong && asset.rsVsBtc24h <= -1.5));
+    const isSmartFlowSupport =
+      direction !== "NEUTRAL" && ((isLong && smartBias >= 0.05) || (!isLong && smartBias <= -0.05));
+    const isPocBlocked =
+      ana1h.pocPrice > 0 &&
+      ((isLong && entry < ana1h.pocPrice && ana1h.pocPrice - entry < risk * 0.35) ||
+        (!isLong && entry > ana1h.pocPrice && entry - ana1h.pocPrice < risk * 0.35));
 
     if (is1dOpposite) {
       triggerState = "WATCHING";
@@ -530,6 +587,18 @@ export class MultiTimeframeForecastEngine {
         direction === "NEUTRAL"
           ? "Khung 1H đi ngang trung tính"
           : `Chưa đủ độ tin cậy (Điểm ${finalScore}, Prob 1H ${ana1h.summary.probability}%, R:R 1:${rr})`;
+    } else if (!is1dAligned) {
+      triggerState = "WATCHING";
+      triggerReason = `Khung 1D đang trung tính (${ana1d.summary.bias}) — Chờ đồng pha 1D rõ ràng`;
+    } else if (!isRsLeader) {
+      triggerState = "WATCHING";
+      triggerReason = `Chưa phải mã dẫn dắt sóng (RS vs BTC ${asset.rsVsBtc24h >= 0 ? "+" : ""}${asset.rsVsBtc24h.toFixed(2)}% < 1.5%)`;
+    } else if (!isSmartFlowSupport) {
+      triggerState = "WATCHING";
+      triggerReason = `Dòng tiền Cá mập/CVD chưa đồng thuận (${smartBias >= 0 ? "+" : ""}${smartBias.toFixed(2)})`;
+    } else if (isPocBlocked) {
+      triggerState = "WATCHING";
+      triggerReason = `Vướng tường cản POC @ ${smartRound(ana1h.pocPrice, curPrice)} ngay sát điểm vào`;
     } else if (pastTp1 || effectiveRR < config.minRiskRewardRatio * 0.8) {
       triggerState = "CHASE_BLOCKED";
       triggerReason = `Entry đã trôi ${entryDriftPct}% (R:R thực tế còn 1:${effectiveRR})`;
@@ -539,14 +608,14 @@ export class MultiTimeframeForecastEngine {
     } else if (entryDriftPct <= config.maxEntryDriftPct) {
       if (is5mAligned) {
         triggerState = "GOLDEN_TRIGGER";
-        triggerReason = `Đồng pha ${direction} 1D + 1H + 5M tại vùng Entry tối ưu`;
+        triggerReason = `Đồng pha ${direction} 1D + 1H + 5M + SmartFlow tại vùng Entry 5M tối ưu`;
       } else {
         triggerState = "WAITING_PULLBACK";
         triggerReason = `1D/1H thuận ${direction} nhưng 5M đang ${ana5m.summary.bias}`;
       }
     } else {
       triggerState = "WAITING_PULLBACK";
-      triggerReason = `Chờ hồi về vùng Entry (đang lệch ${entryDriftPct}%)`;
+      triggerReason = `Chờ hồi về vùng Entry 5M (đang lệch ${entryDriftPct}%)`;
     }
 
     return {
@@ -577,6 +646,8 @@ export class MultiTimeframeForecastEngine {
       openInterestUsd: asset.openInterestUsd,
       takerBuyPct1h: asset.takerBuyPct1h,
       rsVsBtc24h: asset.rsVsBtc24h,
+      smartBias: Math.round(smartBias * 1000) / 1000,
+      pocPrice: ana1h.pocPrice > 0 ? smartRound(ana1h.pocPrice, curPrice) : 0,
       updatedAt: now,
     };
   }

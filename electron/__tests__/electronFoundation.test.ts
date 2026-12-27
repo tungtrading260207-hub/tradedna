@@ -107,7 +107,7 @@ describe("Bước 1 — Hạ tầng Electron PC (RingBuffer, CircuitBreaker, SQL
 
       const cfg = db.getConfig();
       expect(cfg.riskPct).toBe(2);
-      expect(cfg.maxOpenPositions).toBe(5);
+      expect(cfg.maxOpenPositions).toBe(4);
       expect(cfg.executionMode).toBe("PAPER");
 
       const updated = db.saveConfig({ riskPct: 1.5, maxOpenPositions: 7 });

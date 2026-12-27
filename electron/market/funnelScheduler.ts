@@ -49,6 +49,8 @@ export class FunnelScheduler {
   private lastExchangeInfoAt = 0;
   private lastOiSyncAt = 0;
   private lastVndRateAt = 0;
+  private lastRestFallbackAt = 0;
+  private restFallbackInFlight = false;
   private usdtVndRate = 25_500;
 
   private fundingMap = new Map<string, FundingSnapshot>();
@@ -129,6 +131,30 @@ export class FunnelScheduler {
     }
     const removedForecasts = this.forecastEngine.evictUnusedCache(keep);
     return { removedBuffers, removedForecasts };
+  }
+
+  async ensureFreshPricesFallback(): Promise<void> {
+    const now = Date.now();
+    const wsStale =
+      !this.stream.isConnected ||
+      this.stream.lastPacketAt === 0 ||
+      now - this.stream.lastPacketAt > 5_000;
+    if (!wsStale || this.restFallbackInFlight || now - this.lastRestFallbackAt < 3_000) {
+      return;
+    }
+    this.restFallbackInFlight = true;
+    this.lastRestFallbackAt = now;
+    try {
+      const fresh = await this.fapi.fetch24hrTickers();
+      const ts = Date.now();
+      for (const t of fresh) {
+        this.stream.tickers.set(t.symbol, { ...t, updatedAt: ts });
+      }
+    } catch {
+      // Giữ nguyên dữ liệu hiện có nếu REST tạm thời lỗi
+    } finally {
+      this.restFallbackInFlight = false;
+    }
   }
 
   getPriceMap(): Map<string, number> {
@@ -267,13 +293,18 @@ export class FunnelScheduler {
       }
     }
 
-    // 3. Lấy bảng giá 24h (ưu tiên WebSocket RAM, fallback REST)
+    // 3. Lấy bảng giá 24h (ưu tiên WebSocket nếu còn tươi < 25s, nếu treo/mất kết nối bắt buộc fallback REST)
+    const isWsFresh =
+      this.stream.isConnected &&
+      this.stream.lastPacketAt > 0 &&
+      now - this.stream.lastPacketAt < 25_000;
     let rawTickers: RawTicker24h[] = Array.from(this.stream.tickers.values());
-    if (rawTickers.length < 30) {
+    if (!isWsFresh || rawTickers.length < 30) {
       try {
         rawTickers = await this.fapi.fetch24hrTickers();
+        const ts = Date.now();
         for (const t of rawTickers) {
-          this.stream.tickers.set(t.symbol, t);
+          this.stream.tickers.set(t.symbol, { ...t, updatedAt: ts });
         }
       } catch (err) {
         this.db.appendLog(

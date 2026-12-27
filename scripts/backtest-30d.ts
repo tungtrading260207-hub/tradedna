@@ -11,11 +11,14 @@ interface SimPosition {
   side: "LONG" | "SHORT";
   entryPrice: number;
   slPrice: number;
+  tp1Price: number;
   tpPrice: number;
+  breakevenMoved: boolean;
   qty: number;
   leverage: number;
   entryTime: number;
   flipCount: number;
+  profitExhaustCount: number;
 }
 
 interface ClosedSimTrade {
@@ -152,9 +155,9 @@ async function main() {
   const ptr1h = new Map<string, number>();
   const ptr5m = new Map<string, number>();
 
-  for (let step = startIdx; step < endIdx; step += 2) {
+  for (let step = startIdx; step < endIdx; step += 1) {
     const t = ref1h[step].closeTime;
-    const nextT = ref1h[Math.min(endIdx, step + 2)].closeTime;
+    const nextT = ref1h[Math.min(endIdx, step + 1)].closeTime;
     const dayKey = new Date(t).toISOString().slice(0, 10);
     if ((step - startIdx) % 72 === 0) {
       const pct = Math.round(((step - startIdx) / (endIdx - startIdx)) * 100);
@@ -224,32 +227,47 @@ async function main() {
       rbMap.set(k, rb);
     }
 
-    // B. Chạy MultiTimeframeForecastEngine đúng tại thời điểm t
+    // B. Chạy MultiTimeframeForecastEngine đúng tại thời điểm t (ưu tiên không cache cho các mã đang giữ vị thế)
+    const prioritySymbols = new Set(openPositions.map((p) => p.symbol));
     const forecast = forecastEngine.evaluateAll({
       cleanAssets: stepAssets,
       ringBuffers: rbMap,
       config: cfg,
+      prioritySymbols,
     });
 
     const fcMap = new Map(forecast.items.map((i) => [i.symbol, i]));
 
-    // C. Kiểm tra đảo chiều FORECAST_FLIP_EXIT cho vị thế đang mở tại thời điểm t
+    // C. Quản trị vị thế đang mở theo đúng 1B của executionEngine.ts tại thời điểm t
     for (let idx = openPositions.length - 1; idx >= 0; idx--) {
       const pos = openPositions[idx];
       const fc = fcMap.get(pos.symbol);
       if (!fc) continue;
-      const isOpp1h = fc.direction !== "NEUTRAL" && fc.direction !== pos.side && fc.tf1h.probability >= 62;
-      const isOpp5m = fc.tf5m !== null && fc.tf5m.bias !== "NEUTRAL" && fc.tf5m.bias !== pos.side;
 
-      if (isOpp1h && isOpp5m) {
-        pos.flipCount++;
-        if (pos.flipCount >= 3) {
-          const exitPrice = fc.lastPrice;
+      const curPrice = fc.lastPrice;
+      const unrealizedGross =
+        pos.side === "LONG" ? (curPrice - pos.entryPrice) * pos.qty : (pos.entryPrice - curPrice) * pos.qty;
+      const isInProfit = unrealizedGross > 0 || pos.breakevenMoved;
+
+      const remainingRoomPct =
+        fc.projectedTarget1H > 0 && curPrice > 0
+          ? ((pos.side === "LONG" ? fc.projectedTarget1H - curPrice : curPrice - fc.projectedTarget1H) / curPrice) *
+            100
+          : 99;
+      const is5mNotSupporting = fc.tf5m !== null && fc.tf5m.bias !== pos.side;
+      const is1hFlatOrExhausted = fc.direction === "NEUTRAL" || (remainingRoomPct < 0.5 && is5mNotSupporting);
+
+      const isOpposite1hMod = fc.direction !== "NEUTRAL" && fc.direction !== pos.side && fc.tf1h.probability >= 55;
+      const isOpposite1hStrong = fc.direction !== "NEUTRAL" && fc.direction !== pos.side && fc.tf1h.probability >= 60;
+      const isOpposite5m = fc.tf5m !== null && fc.tf5m.bias !== "NEUTRAL" && fc.tf5m.bias !== pos.side;
+
+      // Kịch bản 1 & 2: Đang có lãi / đã hòa vốn -> đi ngang hết sóng hoặc đảo chiều -> chốt toàn bộ
+      if (isInProfit && (is1hFlatOrExhausted || (isOpposite1hMod && isOpposite5m))) {
+        pos.profitExhaustCount++;
+        if (pos.profitExhaustCount >= 2) {
           const rawPnl =
-            pos.side === "LONG"
-              ? (exitPrice - pos.entryPrice) * pos.qty
-              : (pos.entryPrice - exitPrice) * pos.qty;
-          const fee = (pos.entryPrice + exitPrice) * pos.qty * 0.0005;
+            pos.side === "LONG" ? (curPrice - pos.entryPrice) * pos.qty : (pos.entryPrice - curPrice) * pos.qty;
+          const fee = (pos.entryPrice + curPrice) * pos.qty * 0.0005;
           const netPnl = rawPnl - fee;
           equity += netPnl;
           dailyPnlMap.set(dayKey, (dailyPnlMap.get(dayKey) ?? 0) + netPnl);
@@ -257,7 +275,34 @@ async function main() {
             symbol: pos.symbol,
             side: pos.side,
             entryPrice: pos.entryPrice,
-            exitPrice,
+            exitPrice: curPrice,
+            netPnl,
+            reason: isOpposite1hMod ? "FORECAST_PROFIT_PROTECT_EXIT" : "FORECAST_FLAT_PROFIT_EXIT",
+            entryTime: pos.entryTime,
+            exitTime: t,
+          });
+          openPositions.splice(idx, 1);
+          continue;
+        }
+      } else {
+        pos.profitExhaustCount = 0;
+      }
+
+      // Kịch bản 3: Đang lỗ -> cả 1H + 5M đảo chiều mạnh 2 chu kỳ -> cắt lỗ sớm
+      if (!isInProfit && isOpposite1hStrong && isOpposite5m) {
+        pos.flipCount++;
+        if (pos.flipCount >= 2) {
+          const rawPnl =
+            pos.side === "LONG" ? (curPrice - pos.entryPrice) * pos.qty : (pos.entryPrice - curPrice) * pos.qty;
+          const fee = (pos.entryPrice + curPrice) * pos.qty * 0.0005;
+          const netPnl = rawPnl - fee;
+          equity += netPnl;
+          dailyPnlMap.set(dayKey, (dailyPnlMap.get(dayKey) ?? 0) + netPnl);
+          closedTrades.push({
+            symbol: pos.symbol,
+            side: pos.side,
+            entryPrice: pos.entryPrice,
+            exitPrice: curPrice,
             netPnl,
             reason: "FORECAST_FLIP_EXIT",
             entryTime: pos.entryTime,
@@ -296,16 +341,19 @@ async function main() {
           side: item.direction,
           entryPrice: item.lastPrice,
           slPrice: item.stopLoss,
+          tp1Price: item.takeProfit1,
           tpPrice: item.takeProfit3,
+          breakevenMoved: false,
           qty,
           leverage: item.optimalLeverage,
           entryTime: t,
           flipCount: 0,
+          profitExhaustCount: 0,
         });
       }
     }
 
-    // E. Mô phỏng diễn biến giá trong khoảng (t, nextT] bằng nến 5M thực tế (Worst-case SL ưu tiên trước TP)
+    // E. Mô phỏng diễn biến giá trong khoảng (t, nextT] bằng nến 5M thực tế (Worst-case SL ưu tiên trước TP1/TP)
     for (let idx = openPositions.length - 1; idx >= 0; idx--) {
       const pos = openPositions[idx];
       const bars5m = (data5m.get(pos.symbol) ?? []).filter((b) => b.openTime > t && b.closeTime <= nextT);
@@ -316,7 +364,7 @@ async function main() {
         if (hitSl || hitTp) {
           // Worst-case: nếu cả SL và TP cùng trong 1 nến 5M, tính SL trước!
           const exitPrice = hitSl ? pos.slPrice : pos.tpPrice;
-          const reason = hitSl ? "STOP_LOSS" : "TAKE_PROFIT";
+          const reason = hitSl ? (pos.breakevenMoved ? "BREAKEVEN_STOP" : "STOP_LOSS") : "TAKE_PROFIT";
           const rawPnl =
             pos.side === "LONG"
               ? (exitPrice - pos.entryPrice) * pos.qty
@@ -338,6 +386,15 @@ async function main() {
           });
           openPositions.splice(idx, 1);
           break;
+        }
+
+        // Nếu không bị dính SL trong nến 5M này, kiểm tra chạm TP1 để dời SL về hòa vốn cho các nến sau
+        if (!pos.breakevenMoved && pos.tp1Price > 0) {
+          const hitTp1 = pos.side === "LONG" ? b.high >= pos.tp1Price : b.low <= pos.tp1Price;
+          if (hitTp1) {
+            pos.slPrice = pos.side === "LONG" ? pos.entryPrice * 1.0012 : pos.entryPrice * 0.9988;
+            pos.breakevenMoved = true;
+          }
         }
       }
     }
@@ -389,9 +446,12 @@ async function main() {
   console.log(`Max Drawdown       : ${maxDrawdownPct.toFixed(2)}%`);
   console.log(`Kill-Switch kich   : ${killSwitchTriggers} gio`);
   console.log("Phan bo ly do dong :", {
-    TP: closedTrades.filter((t) => t.reason === "TAKE_PROFIT").length,
-    SL: closedTrades.filter((t) => t.reason === "STOP_LOSS").length,
+    TAKE_PROFIT: closedTrades.filter((t) => t.reason === "TAKE_PROFIT").length,
+    FLAT_PROFIT: closedTrades.filter((t) => t.reason === "FORECAST_FLAT_PROFIT_EXIT").length,
+    PROFIT_PROTECT: closedTrades.filter((t) => t.reason === "FORECAST_PROFIT_PROTECT_EXIT").length,
+    BREAKEVEN_STOP: closedTrades.filter((t) => t.reason === "BREAKEVEN_STOP").length,
     FLIP_EXIT: closedTrades.filter((t) => t.reason === "FORECAST_FLIP_EXIT").length,
+    STOP_LOSS: closedTrades.filter((t) => t.reason === "STOP_LOSS").length,
     END_MARK: closedTrades.filter((t) => t.reason === "END_OF_PERIOD_MARK").length,
   });
   console.log("=======================================================================================");

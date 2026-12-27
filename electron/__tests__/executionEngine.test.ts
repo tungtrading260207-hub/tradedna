@@ -256,7 +256,7 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
     }
   });
 
-  it("Chạm TP1 tự dời SL về Hòa vốn và Đang lãi + Dự phóng đi ngang tự đóng chốt lời", async () => {
+  it("Giữ nguyên SL gốc khi chạm TP1 (không dời SL) và Đang lãi + Dự phóng đi ngang tự đóng chốt lời ngay", async () => {
     const { db, engine } = setupEngine();
     try {
       const cfg = { ...DEFAULT_ENGINE_CONFIG };
@@ -274,17 +274,16 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
         cfg
       );
 
-      // Giá chạm TP1 (105.5) -> dời SL về ~100.12
+      // Giá chạm TP1 (105.5) -> GIỮ NGUYÊN SL gốc = 95 (không dời SL hòa vốn)
       let snap = await engine.processCycle({
         priceMap: new Map([["SOLUSDT", 105.5]]),
         forecast: null,
         config: cfg,
       });
       const updated = snap.openOrders.find((o) => o.clientOrderId === ord.clientOrderId)!;
-      expect(updated.slPrice).toBeGreaterThan(100);
-      expect(JSON.parse(updated.metaJson).breakevenMoved).toBe(true);
+      expect(updated.slPrice).toBe(95);
 
-      // Dự phóng 1H chuyển sang NEUTRAL (đi ngang) 2 chu kỳ khi lệnh đang lãi -> tự đóng chốt lời!
+      // Dự phóng 1H chuyển sang NEUTRAL (đi ngang) khi lệnh đang lãi -> tự đóng chốt lời NGAY!
       const flatForecast = {
         evaluatedCount: 1,
         goldenTriggerCount: 0,
@@ -331,6 +330,144 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
       expect(snap.activeCount).toBe(0);
       expect(snap.closedOrders[0].status).toBe("CLOSED");
       expect(snap.closedOrders[0].pnl).toBeGreaterThan(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("Chống dồn ngành (Max 1/ngành), Cooldown 6h sau lệnh lỗ và giữ lệnh đi ngang dưới 0.35R", async () => {
+    const { db, engine } = setupEngine();
+    try {
+      const autoCfg = { ...DEFAULT_ENGINE_CONFIG, autoTradeEnabled: true, maxOpenPositions: 4 };
+      // Đặt trước 1 lệnh lỗ cho AVAXUSDT -> kích hoạt Cooldown 6h
+      const lossOrd = await engine.placeOrder(
+        {
+          symbol: "AVAXUSDT",
+          sector: "HIGH-PERFORMANCE LAYER 1",
+          side: "LONG",
+          entryPrice: 100,
+          slPrice: 95,
+          tpPrice: 115,
+          leverage: 10,
+          orderType: "MARKET",
+        },
+        autoCfg
+      );
+      await engine.closeOrCancelOrder(lossOrd.clientOrderId, 96, "STOP_LOSS", autoCfg);
+
+      const forecast = {
+        evaluatedCount: 3,
+        goldenTriggerCount: 3,
+        waitingPullbackCount: 0,
+        sTierCount: 3,
+        marketRegimeBlocked: false,
+        evaluatedAt: Date.now(),
+        items: [
+          {
+            symbol: "AVAXUSDT",
+            sector: "LAYER 2",
+            tier: "S-TIER" as const,
+            score: 90,
+            direction: "LONG" as const,
+            triggerState: "GOLDEN_TRIGGER" as const,
+            triggerReason: "Test",
+            lastPrice: 100,
+            suggestedEntry: 100,
+            stopLoss: 95,
+            takeProfit1: 105,
+            takeProfit2: 108,
+            takeProfit3: 115,
+            projectedTarget1H: 115,
+            riskRewardRatio: 3,
+            effectiveRRAtCurrentPrice: 3,
+            entryDriftPct: 0,
+            slDistancePct: 5,
+            optimalLeverage: 10,
+            liquidationPrice: 90,
+            tf1d: { bias: "LONG" as const, probability: 70, expectedReturnPct: 4, regime: "BULL", projectedBarsCount: 30 },
+            tf1h: { bias: "LONG" as const, probability: 70, expectedReturnPct: 3, regime: "BULL", projectedBarsCount: 30 },
+            tf5m: { bias: "LONG" as const, probability: 70, expectedReturnPct: 1, regime: "BULL", projectedBarsCount: 30 },
+            fundingRatePct: 0,
+            openInterestUsd: 1e8,
+            takerBuyPct1h: 60,
+            rsVsBtc24h: 2.5,
+            smartBias: 0.3,
+            updatedAt: Date.now(),
+          },
+          {
+            symbol: "SOLUSDT",
+            sector: "HIGH-PERFORMANCE LAYER 1",
+            tier: "S-TIER" as const,
+            score: 88,
+            direction: "LONG" as const,
+            triggerState: "GOLDEN_TRIGGER" as const,
+            triggerReason: "Test",
+            lastPrice: 100,
+            suggestedEntry: 100,
+            stopLoss: 95,
+            takeProfit1: 105,
+            takeProfit2: 108,
+            takeProfit3: 115,
+            projectedTarget1H: 115,
+            riskRewardRatio: 3,
+            effectiveRRAtCurrentPrice: 3,
+            entryDriftPct: 0,
+            slDistancePct: 5,
+            optimalLeverage: 10,
+            liquidationPrice: 90,
+            tf1d: { bias: "LONG" as const, probability: 70, expectedReturnPct: 4, regime: "BULL", projectedBarsCount: 30 },
+            tf1h: { bias: "LONG" as const, probability: 70, expectedReturnPct: 3, regime: "BULL", projectedBarsCount: 30 },
+            tf5m: { bias: "LONG" as const, probability: 70, expectedReturnPct: 1, regime: "BULL", projectedBarsCount: 30 },
+            fundingRatePct: 0,
+            openInterestUsd: 1e8,
+            takerBuyPct1h: 60,
+            rsVsBtc24h: 2.5,
+            smartBias: 0.3,
+            updatedAt: Date.now(),
+          },
+          {
+            symbol: "SUIUSDT",
+            sector: "HIGH-PERFORMANCE LAYER 1",
+            tier: "S-TIER" as const,
+            score: 85,
+            direction: "LONG" as const,
+            triggerState: "GOLDEN_TRIGGER" as const,
+            triggerReason: "Test",
+            lastPrice: 100,
+            suggestedEntry: 100,
+            stopLoss: 95,
+            takeProfit1: 105,
+            takeProfit2: 108,
+            takeProfit3: 115,
+            projectedTarget1H: 115,
+            riskRewardRatio: 3,
+            effectiveRRAtCurrentPrice: 3,
+            entryDriftPct: 0,
+            slDistancePct: 5,
+            optimalLeverage: 10,
+            liquidationPrice: 90,
+            tf1d: { bias: "LONG" as const, probability: 70, expectedReturnPct: 4, regime: "BULL", projectedBarsCount: 30 },
+            tf1h: { bias: "LONG" as const, probability: 70, expectedReturnPct: 3, regime: "BULL", projectedBarsCount: 30 },
+            tf5m: { bias: "LONG" as const, probability: 70, expectedReturnPct: 1, regime: "BULL", projectedBarsCount: 30 },
+            fundingRatePct: 0,
+            openInterestUsd: 1e8,
+            takerBuyPct1h: 60,
+            rsVsBtc24h: 2.5,
+            smartBias: 0.3,
+            updatedAt: Date.now(),
+          },
+        ],
+      };
+
+      const priceMap = new Map([
+        ["AVAXUSDT", 100],
+        ["SOLUSDT", 100],
+        ["SUIUSDT", 100],
+      ]);
+      const snap = await engine.processCycle({ priceMap, forecast, config: autoCfg });
+      // AVAXUSDT bị chặn bởi Cooldown 6h; SUIUSDT bị chặn bởi Max 1/ngành -> Chỉ mở duy nhất SOLUSDT!
+      expect(snap.activeCount).toBe(1);
+      expect(snap.openOrders[0].symbol).toBe("SOLUSDT");
     } finally {
       db.close();
     }

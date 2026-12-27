@@ -16,12 +16,12 @@ export interface RiskAndEngineConfig {
 
 export const DEFAULT_ENGINE_CONFIG: RiskAndEngineConfig = {
   riskPct: 2,
-  maxOpenPositions: 5,
+  maxOpenPositions: 4,
   dailyMaxDrawdownPct: 6,
   executionMode: "PAPER",
   autoTradeEnabled: false,
   minQuoteVolume24hUsdt: 15_000_000,
-  minForecastProbability: 60,
+  minForecastProbability: 65,
   minRiskRewardRatio: 1.5,
   maxEntryDriftPct: 1.2,
 };
