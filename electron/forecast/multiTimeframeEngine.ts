@@ -1,4 +1,7 @@
-import { runChronoFractalAnalysis, type ProjectedKline } from "../../src/core/chronoFractalEngine";
+import {
+  runQuantumKineticFractal30,
+  type ProjectedKline,
+} from "../../src/core/chronoFractalEngine";
 import type { Kline } from "../../src/core/marketEngine";
 import { getLiquidation } from "../../src/core/orderRisk";
 import { computeBasis26Series } from "../../src/core/wave-structure";
@@ -36,6 +39,7 @@ export interface ForecastRankingItem {
   takeProfit1: number;
   takeProfit2: number;
   takeProfit3: number;
+  projectedTarget1H: number;
   riskRewardRatio: number;
   effectiveRRAtCurrentPrice: number;
   entryDriftPct: number;
@@ -174,14 +178,14 @@ export class MultiTimeframeForecastEngine {
         continue;
       }
 
-      const ana1d = this.runWithCache(asset.symbol, "1d", rb1d, 15, 15 * 60_000, now, 1.5);
-      const ana1h = this.runWithCache(asset.symbol, "1h", rb1h, 15, 5 * 60_000, now, 1.2);
+      const ana1d = this.runWithCache(asset.symbol, "1d", rb1d, 30, 15 * 60_000, now, 1.5);
+      const ana1h = this.runWithCache(asset.symbol, "1h", rb1h, 30, 5 * 60_000, now, 1.2);
       if (!ana1d || !ana1h) continue;
 
       const rb5m = params.ringBuffers.get(`${asset.symbol}:5m`);
       const ana5m =
         rb5m && rb5m.size >= 120
-          ? this.runWithCache(asset.symbol, "5m", rb5m, 15, 60_000, now, 0.35)
+          ? this.runWithCache(asset.symbol, "5m", rb5m, 30, 60_000, now, 0.35)
           : null;
 
       const item = this.buildRankingItem({
@@ -242,7 +246,7 @@ export class MultiTimeframeForecastEngine {
       // Đảm bảo có cache dự phóng nếu RingBuffer vừa được nạp bổ sung on-demand
       let cached = this.tfCache.get(`${params.symbol}:${interval}`);
       if (!cached && rb.size >= 120) {
-        cached = this.runWithCache(params.symbol, interval, rb, 15, 60_000, now, biasThreshold) ?? undefined;
+        cached = this.runWithCache(params.symbol, interval, rb, 30, 60_000, now, biasThreshold) ?? undefined;
       }
 
       const fullHistory = toKlines(rb.toArray());
@@ -341,7 +345,7 @@ export class MultiTimeframeForecastEngine {
     }
 
     const bars = toKlines(rb.toArray());
-    const analysis = runChronoFractalAnalysis(bars, {
+    const analysis = runQuantumKineticFractal30(bars, {
       futureBarsCount,
       isCrypto: true,
       lookbackHistory: bars.length,
@@ -549,6 +553,7 @@ export class MultiTimeframeForecastEngine {
       takeProfit1: smartRound(tp1, curPrice),
       takeProfit2: smartRound(tp2, curPrice),
       takeProfit3: smartRound(tp3, curPrice),
+      projectedTarget1H: smartRound(tp3, curPrice),
       riskRewardRatio: rr,
       effectiveRRAtCurrentPrice: effectiveRR,
       entryDriftPct,

@@ -469,6 +469,7 @@ export default function App() {
       entryPrice: isTrigger ? liveP : item.suggestedEntry,
       slPrice: item.stopLoss,
       tpPrice: item.takeProfit3,
+      tp1Price: item.takeProfit1,
       leverage: item.optimalLeverage,
       orderType: isTrigger ? "MARKET" : "LIMIT",
       reason: `1-Click (${item.tier} ${item.score}đ)`,
@@ -1645,10 +1646,16 @@ export default function App() {
                         (executionSnap?.openOrders ?? []).map((o, idx) => {
                           let liqPriceText = "";
                           let entryFeeText = "";
+                          let isBeMoved = false;
                           try {
-                            const m = JSON.parse(o.metaJson) as { liqPrice?: number; entryFeeUsd?: number };
+                            const m = JSON.parse(o.metaJson) as {
+                              liqPrice?: number;
+                              entryFeeUsd?: number;
+                              breakevenMoved?: boolean;
+                            };
                             if (m.liqPrice) liqPriceText = `Liq: ${m.liqPrice}`;
                             if (m.entryFeeUsd !== undefined) entryFeeText = `Phí mở: $${m.entryFeeUsd.toFixed(2)}`;
+                            isBeMoved = Boolean(m.breakevenMoved);
                           } catch {
                             // ignore
                           }
@@ -1685,7 +1692,9 @@ export default function App() {
                             </td>
                             <td className="py-2 pr-3 text-right font-mono text-[11px]">
                               <div>E: {o.entryPrice}</div>
-                              <div className="text-rose-400">SL: {o.slPrice}</div>
+                              <div className={isBeMoved ? "text-emerald-400" : "text-rose-400"}>
+                                SL: {o.slPrice} {isBeMoved ? "(BE)" : ""}
+                              </div>
                               <div className="text-emerald-400">TP: {o.tpPrice}</div>
                             </td>
                             <td className="py-2 pr-3 text-right font-mono">

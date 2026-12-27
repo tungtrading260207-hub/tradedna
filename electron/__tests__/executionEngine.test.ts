@@ -255,4 +255,84 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
       db.close();
     }
   });
+
+  it("Chạm TP1 tự dời SL về Hòa vốn và Đang lãi + Dự phóng đi ngang tự đóng chốt lời", async () => {
+    const { db, engine } = setupEngine();
+    try {
+      const cfg = { ...DEFAULT_ENGINE_CONFIG };
+      const ord = await engine.placeOrder(
+        {
+          symbol: "SOLUSDT",
+          side: "LONG",
+          entryPrice: 100,
+          slPrice: 95,
+          tpPrice: 115,
+          tp1Price: 105,
+          leverage: 10,
+          orderType: "MARKET",
+        },
+        cfg
+      );
+
+      // Giá chạm TP1 (105.5) -> dời SL về ~100.12
+      let snap = await engine.processCycle({
+        priceMap: new Map([["SOLUSDT", 105.5]]),
+        forecast: null,
+        config: cfg,
+      });
+      const updated = snap.openOrders.find((o) => o.clientOrderId === ord.clientOrderId)!;
+      expect(updated.slPrice).toBeGreaterThan(100);
+      expect(JSON.parse(updated.metaJson).breakevenMoved).toBe(true);
+
+      // Dự phóng 1H chuyển sang NEUTRAL (đi ngang) 2 chu kỳ khi lệnh đang lãi -> tự đóng chốt lời!
+      const flatForecast = {
+        evaluatedCount: 1,
+        goldenTriggerCount: 0,
+        waitingPullbackCount: 0,
+        sTierCount: 0,
+        evaluatedAt: Date.now(),
+        items: [
+          {
+            symbol: "SOLUSDT",
+            sector: "HIGH-PERFORMANCE LAYER 1",
+            tier: "WATCH" as const,
+            score: 55,
+            direction: "NEUTRAL" as const,
+            triggerState: "WATCHING" as const,
+            triggerReason: "Đi ngang",
+            lastPrice: 106,
+            suggestedEntry: 106,
+            stopLoss: 100,
+            takeProfit1: 108,
+            takeProfit2: 110,
+            takeProfit3: 112,
+            projectedTarget1H: 106.2,
+            riskRewardRatio: 1,
+            effectiveRRAtCurrentPrice: 1,
+            entryDriftPct: 0,
+            slDistancePct: 5,
+            optimalLeverage: 10,
+            liquidationPrice: 95,
+            tf1d: { bias: "LONG" as const, probability: 60, expectedReturnPct: 3, regime: "BULL", projectedBarsCount: 30 },
+            tf1h: { bias: "NEUTRAL" as const, probability: 52, expectedReturnPct: 0.2, regime: "RANGE", projectedBarsCount: 30 },
+            tf5m: { bias: "NEUTRAL" as const, probability: 50, expectedReturnPct: 0.1, regime: "RANGE", projectedBarsCount: 30 },
+            fundingRatePct: 0,
+            openInterestUsd: 1e8,
+            takerBuyPct1h: 50,
+            rsVsBtc24h: 0,
+            updatedAt: Date.now(),
+          },
+        ],
+      };
+
+      await engine.processCycle({ priceMap: new Map([["SOLUSDT", 106]]), forecast: flatForecast, config: cfg });
+      snap = await engine.processCycle({ priceMap: new Map([["SOLUSDT", 106]]), forecast: flatForecast, config: cfg });
+
+      expect(snap.activeCount).toBe(0);
+      expect(snap.closedOrders[0].status).toBe("CLOSED");
+      expect(snap.closedOrders[0].pnl).toBeGreaterThan(0);
+    } finally {
+      db.close();
+    }
+  });
 });

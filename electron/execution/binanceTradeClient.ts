@@ -307,4 +307,32 @@ export class BinanceTradeClient {
       symbol,
     });
   }
+
+  /**
+   * Dời Stop Loss trên sàn Binance (chỉ hủy lệnh STOP_MARKET cũ và đặt STOP_MARKET mới ở mức hòa vốn).
+   */
+  async replaceStopLossOrder(
+    creds: BinanceTradeCredentials,
+    params: { symbol: string; side: "LONG" | "SHORT"; newSlPrice: number }
+  ): Promise<void> {
+    const closeSide = params.side === "LONG" ? "SELL" : "BUY";
+    const openOrders = await this.fetchOpenOrders(creds, params.symbol);
+    for (const o of openOrders) {
+      if (o.type === "STOP_MARKET" && o.orderId) {
+        await this.signedRequest(creds, "DELETE", "/fapi/v1/order", {
+          symbol: params.symbol,
+          orderId: o.orderId,
+        });
+      }
+    }
+
+    await this.signedRequest(creds, "POST", "/fapi/v1/order", {
+      symbol: params.symbol,
+      side: closeSide,
+      type: "STOP_MARKET",
+      stopPrice: params.newSlPrice,
+      closePosition: "true",
+      workingType: "MARK_PRICE",
+    });
+  }
 }

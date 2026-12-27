@@ -29,6 +29,7 @@ export interface PlaceOrderInput {
   entryPrice: number;
   slPrice: number;
   tpPrice: number;
+  tp1Price?: number;
   leverage: number;
   orderType: "MARKET" | "LIMIT";
   reason?: string;
@@ -49,8 +50,9 @@ export class ExecutionEngine {
   private symbolSpecs = new Map<string, SymbolExchangeSpec>();
   private readonly livePnlCache = new Map<string, number>();
 
-  // Bộ đệm đếm số chu kỳ liên tiếp dự phóng đảo chiều cho từng vị thế đang mở
+  // Bộ đệm đếm số chu kỳ liên tiếp dự phóng đảo chiều hoặc đi ngang/hết sóng
   private readonly flipCounter = new Map<string, number>();
+  private readonly profitExhaustCounter = new Map<string, number>();
 
   constructor(db: LocalDatabase, tradeBreaker: CircuitBreaker, customTradeClient?: BinanceTradeClient) {
     this.db = db;
@@ -380,6 +382,15 @@ export class ExecutionEngine {
     const entryFeeRate = input.orderType === "MARKET" ? 0.0005 : 0.0002;
     const entryFeeUsd = Math.round(actualEntryPrice * actualQty * entryFeeRate * 1000) / 1000;
 
+    const tp1PriceNorm =
+      input.tp1Price && input.tp1Price > 0
+        ? spec
+          ? quantizeByStep(input.tp1Price, spec.tickSize, 0)
+          : input.tp1Price
+        : input.side === "LONG"
+        ? actualEntryPrice + (tpPriceNorm - actualEntryPrice) * 0.382
+        : actualEntryPrice - (actualEntryPrice - tpPriceNorm) * 0.382;
+
     const order: OrderRecord = {
       clientOrderId,
       exchangeOrderId,
@@ -402,6 +413,8 @@ export class ExecutionEngine {
         liqPrice,
         entryFeeUsd,
         entryFeeRate,
+        tp1Price: tp1PriceNorm,
+        breakevenMoved: false,
       }),
     };
 
@@ -476,6 +489,7 @@ export class ExecutionEngine {
     });
     this.db.upsertOrder(order);
     this.flipCounter.delete(order.clientOrderId);
+    this.profitExhaustCounter.delete(order.clientOrderId);
     this.livePnlCache.delete(order.clientOrderId);
 
     if (order.mode === "PAPER") {
@@ -548,13 +562,55 @@ export class ExecutionEngine {
       }
 
       // Vị thế ACTIVE: tính Unrealized PnL khớp 100% công thức Mark Price của Binance Futures
-      // (Phí mở/đóng được tách riêng và chỉ quyết toán vào Realized PnL khi đóng lệnh, tránh âm giả ngay giây 0)
       const unrealizedGross =
         order.side === "LONG"
           ? (curPrice - order.entryPrice) * order.qty
           : (order.entryPrice - curPrice) * order.qty;
       const roundedPnl = Math.round(unrealizedGross * 100) / 100;
       this.livePnlCache.set(order.clientOrderId, roundedPnl);
+
+      const meta = safeParseJson(order.metaJson);
+      const tp1Price = typeof meta.tp1Price === "number" ? meta.tp1Price : 0;
+      const breakevenMoved = Boolean(meta.breakevenMoved);
+
+      // 1A. TỰ ĐỘNG DỜI SL VỀ HÒA VỐN KHI CHẠM TP1 (áp dụng cả PAPER và LIVE, giữ nguyên 100% khối lượng)
+      if (!breakevenMoved && tp1Price > 0) {
+        const hitTp1 = order.side === "LONG" ? curPrice >= tp1Price : curPrice <= tp1Price;
+        if (hitTp1) {
+          const spec = this.symbolSpecs.get(order.symbol);
+          const rawBe = order.side === "LONG" ? order.entryPrice * 1.0012 : order.entryPrice * 0.9988;
+          const bePrice = spec ? quantizeByStep(rawBe, spec.tickSize, 0) : Number(rawBe.toPrecision(6));
+          let movedOk = true;
+          if (order.mode === "LIVE" && this.credentials) {
+            try {
+              await this.tradeClient.replaceStopLossOrder(this.credentials, {
+                symbol: order.symbol,
+                side: order.side,
+                newSlPrice: bePrice,
+              });
+            } catch (err) {
+              movedOk = false;
+              this.db.appendLog(
+                "WARN",
+                "execution",
+                `[LIVE] Không dời được SL hòa vốn cho ${order.symbol}: ${err instanceof Error ? err.message : String(err)}`
+              );
+            }
+          }
+          if (movedOk) {
+            order.slPrice = bePrice;
+            order.updatedAt = Date.now();
+            order.metaJson = JSON.stringify({ ...meta, breakevenMoved: true });
+            this.db.upsertOrder(order);
+            this.db.appendLog(
+              "INFO",
+              "execution",
+              `[BREAKEVEN] ${order.symbol} đã chạm TP1 (${tp1Price}) → Dời SL về Hòa vốn @ ${bePrice}`
+            );
+          }
+        }
+      }
+
       if (persistActivePnl) {
         order.pnl = roundedPnl;
         order.updatedAt = Date.now();
@@ -566,7 +622,12 @@ export class ExecutionEngine {
         const hitSl = order.side === "LONG" ? curPrice <= order.slPrice : curPrice >= order.slPrice;
         const hitTp = order.side === "LONG" ? curPrice >= order.tpPrice : curPrice <= order.tpPrice;
         if (hitSl) {
-          await this.closeOrCancelOrder(order.clientOrderId, order.slPrice, "STOP_LOSS", config);
+          await this.closeOrCancelOrder(
+            order.clientOrderId,
+            order.slPrice,
+            breakevenMoved ? "BREAKEVEN_STOP" : "STOP_LOSS",
+            config
+          );
           continue;
         }
         if (hitTp) {
@@ -575,18 +636,46 @@ export class ExecutionEngine {
         }
       }
 
-      // Bảo vệ đảo chiều dự phóng (Confirmation Buffer 3 chu kỳ liên tiếp)
+      // 1B. QUẢN TRỊ LỆNH THEO DỰ PHÓNG ĐA KHUNG 30 PHIÊN (Chốt toàn bộ khi hết sóng/đi ngang hoặc đảo chiều)
       if (fc) {
-        const isOpposite1H = fc.direction !== "NEUTRAL" && fc.direction !== order.side && fc.tf1h.probability >= 62;
-        const isOpposite5M = fc.tf5m !== null && fc.tf5m.bias !== "NEUTRAL" && fc.tf5m.bias !== order.side;
-        if (isOpposite1H && isOpposite5M) {
+        const isInProfit = roundedPnl > 0 || breakevenMoved;
+        const remainingRoomPct =
+          fc.projectedTarget1H > 0 && curPrice > 0
+            ? ((order.side === "LONG" ? fc.projectedTarget1H - curPrice : curPrice - fc.projectedTarget1H) /
+                curPrice) *
+              100
+            : 99;
+        const is5mNotSupporting = fc.tf5m !== null && fc.tf5m.bias !== order.side;
+        const is1hFlatOrExhausted = fc.direction === "NEUTRAL" || (remainingRoomPct < 0.5 && is5mNotSupporting);
+
+        const isOpposite1hMod = fc.direction !== "NEUTRAL" && fc.direction !== order.side && fc.tf1h.probability >= 55;
+        const isOpposite1hStrong = fc.direction !== "NEUTRAL" && fc.direction !== order.side && fc.tf1h.probability >= 60;
+        const isOpposite5m = fc.tf5m !== null && fc.tf5m.bias !== "NEUTRAL" && fc.tf5m.bias !== order.side;
+
+        // Kịch bản 1 & 2: Đang có lãi -> nếu dự phóng đi ngang/hết dư địa hoặc đảo chiều -> đóng toàn bộ lệnh chốt lời!
+        if (isInProfit && (is1hFlatOrExhausted || (isOpposite1hMod && isOpposite5m))) {
+          const exCount = (this.profitExhaustCounter.get(order.clientOrderId) ?? 0) + 1;
+          this.profitExhaustCounter.set(order.clientOrderId, exCount);
+          if (exCount >= 2) {
+            const closeReason = isOpposite1hMod
+              ? "FORECAST_PROFIT_PROTECT_EXIT (Chốt lời do dự phóng đảo chiều)"
+              : "FORECAST_FLAT_PROFIT_EXIT (Chốt lời do dự phóng đi ngang/hết sóng)";
+            await this.closeOrCancelOrder(order.clientOrderId, curPrice, closeReason, config);
+            continue;
+          }
+        } else {
+          this.profitExhaustCounter.set(order.clientOrderId, 0);
+        }
+
+        // Kịch bản 3: Đang lỗ -> nếu cả 1H + 5M đảo chiều mạnh 2 chu kỳ -> thoát sớm giảm lỗ
+        if (!isInProfit && isOpposite1hStrong && isOpposite5m) {
           const count = (this.flipCounter.get(order.clientOrderId) ?? 0) + 1;
           this.flipCounter.set(order.clientOrderId, count);
-          if (count >= 3) {
+          if (count >= 2) {
             await this.closeOrCancelOrder(
               order.clientOrderId,
               curPrice,
-              "FORECAST_FLIP_EXIT (Đảo chiều 1H+5M 3 chu kỳ)",
+              "FORECAST_FLIP_EXIT (Đảo chiều 1H+5M 2 chu kỳ)",
               config
             );
           }
@@ -620,6 +709,7 @@ export class ExecutionEngine {
               entryPrice: livePrice,
               slPrice: item.stopLoss,
               tpPrice: item.takeProfit3,
+              tp1Price: item.takeProfit1,
               leverage: item.optimalLeverage,
               orderType: "MARKET",
               reason: `Full-Auto (${item.tier} ${item.score}đ)`,
