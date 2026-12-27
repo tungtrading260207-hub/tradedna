@@ -705,6 +705,11 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                       <text x={W - padR + 4} y={yOf(c.vwap[c.vwap.length - 1] || currentPrice) + 3} fill="#38bdf8" fontSize="8" fontFamily="monospace">
                         VWAP
                       </text>
+                      {mtfSeries.length > 0 && mtfSeries[mtfSeries.length - 1] >= minP && mtfSeries[mtfSeries.length - 1] <= maxP && (
+                        <text x={W - padR + 4} y={yOf(mtfSeries[mtfSeries.length - 1]) + 3} fill="#c084fc" fontSize="8" fontFamily="monospace">
+                          MTF
+                        </text>
+                      )}
                       {hover2 && bars[hover2.idx] && (
                         <g pointerEvents="none">
                           <line x1={hover2.x} y1={padT} x2={hover2.x} y2={H - padB} stroke="rgba(148,163,184,0.5)" strokeDasharray="3 3" />
@@ -826,15 +831,16 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                           );
                         }
                         const isBull = m.kind === "WHALE_BUY";
+                        const isHovered = hover3?.idx === m.barIndex;
                         return (
                           <circle
                             key={`mk-${idx}`}
                             cx={cx}
                             cy={cyCvd}
-                            r="3"
+                            r={isHovered ? 4.8 : 3}
                             fill={isBull ? "#22c55e" : "#f43f5e"}
-                            stroke="#090d16"
-                            strokeWidth="1"
+                            stroke={isHovered ? "#facc15" : "#090d16"}
+                            strokeWidth={isHovered ? 1.4 : 1}
                           />
                         );
                       })}
@@ -878,12 +884,22 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                 const stepX = plotW / Math.max(1, vals.length);
                 const zeroY = yOf(0);
 
+                // Đường Signal EMA 9 của chính chuỗi CumForce để nhận diện gia tốc / hụt hơi
+                const signalEma9: number[] = [];
+                const alpha9 = 2 / (9 + 1);
+                for (let i = 0; i < vals.length; i++) {
+                  signalEma9.push(i === 0 ? vals[0] : (vals[i] - signalEma9[i - 1]) * alpha9 + signalEma9[i - 1]);
+                }
+                const signalPath = signalEma9
+                  .map((v, i) => `${i === 0 ? "M" : "L"} ${(padL + (i + 0.5) * stepX).toFixed(1)} ${yOf(v).toFixed(1)}`)
+                  .join(" ");
+
                 return (
                   <div className="flex flex-col rounded-xl border border-border bg-transparent p-3">
                     <div className="mb-1 flex flex-wrap items-center justify-between gap-1 text-[11px]">
                       <span className="font-bold text-primary">4. LỰC NÉN TACHYON & RADAR</span>
                       <span className="font-mono text-[9.5px] text-sky-400">
-                        Radar: {formatPrice(c.targetPrice)} ({c.targetUpside >= 0 ? "+" : ""}{c.targetUpside.toFixed(1)}%)
+                        Radar: {formatPrice(c.targetPrice)} ({c.targetUpside >= 0 ? "+" : ""}{c.targetUpside.toFixed(1)}%) • <span className="text-yellow-400">Signal(EMA9)</span>
                       </span>
                       <span className={`font-mono font-bold ${c.cumForceNow >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
                         Force: {c.cumForceNow >= 0 ? "+" : ""}{c.cumForceNow}
@@ -931,15 +947,16 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                           />
                         );
                       })}
+                      {signalPath && <path d={signalPath} fill="none" stroke="#facc15" strokeWidth="1.2" opacity="0.95" />}
                       <text x={W - padR + 4} y={yOf(c.cumForceNow) + 3} fill="#facc15" fontSize="8.5" fontFamily="monospace">
-                        {c.cumForceNow.toFixed(1)}
+                        {Math.abs(c.cumForceNow) < 10 ? c.cumForceNow.toFixed(2) : c.cumForceNow.toFixed(1)}
                       </text>
                       {hover4 && c.bars[hover4.idx] && (
                         <g pointerEvents="none">
                           <line x1={hover4.x} y1={padT} x2={hover4.x} y2={H - padB} stroke="rgba(148,163,184,0.5)" strokeDasharray="3 3" />
                           <line x1={padL} y1={hover4.y} x2={W - padR} y2={hover4.y} stroke="rgba(148,163,184,0.5)" strokeDasharray="3 3" />
                           <text x={padL + 4} y={padT + 10} fill="#f8fafc" fontSize="8" fontFamily="monospace">
-                            {formatTs(c.bars[hover4.idx].openTime)} • F: {(vals[hover4.idx] ?? 0).toFixed(1)}
+                            {formatTs(c.bars[hover4.idx].openTime)} • F: {(vals[hover4.idx] ?? 0).toFixed(2)} • Sig: {(signalEma9[hover4.idx] ?? 0).toFixed(2)}
                           </text>
                         </g>
                       )}
