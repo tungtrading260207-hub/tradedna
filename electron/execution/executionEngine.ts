@@ -54,6 +54,7 @@ export class ExecutionEngine {
   private readonly tradeClient: BinanceTradeClient;
   private credentials: BinanceTradeCredentials | null = null;
   private liveBalanceCache = 0;
+  private liveWalletBalanceCache: number | null = null;
   private usdtVndRate = 25_500;
   private symbolSpecs = new Map<string, SymbolExchangeSpec>();
   private readonly livePnlCache = new Map<string, number>();
@@ -80,7 +81,13 @@ export class ExecutionEngine {
   async refreshLiveBalanceIfNeeded(config: RiskAndEngineConfig): Promise<void> {
     if (config.executionMode === "LIVE" && this.credentials) {
       try {
-        this.liveBalanceCache = await this.tradeClient.fetchUsdtAvailableBalance(this.credentials);
+        if (typeof this.tradeClient.fetchUsdtBalanceDetails === "function") {
+          const details = await this.tradeClient.fetchUsdtBalanceDetails(this.credentials);
+          this.liveBalanceCache = details.availableBalance;
+          this.liveWalletBalanceCache = details.walletBalance;
+        } else {
+          this.liveBalanceCache = await this.tradeClient.fetchUsdtAvailableBalance(this.credentials);
+        }
       } catch (err) {
         this.db.appendLog(
           "WARN",
@@ -103,16 +110,28 @@ export class ExecutionEngine {
     const creds = this.credentials;
 
     try {
-      const [positions, openOrdersOnExchange, balance] = await Promise.all([
+      const [positions, openOrdersOnExchange, balInfo] = await Promise.all([
         this.tradeClient.fetchOpenPositionsRisk(creds),
         this.tradeClient.fetchOpenOrders(creds),
-        this.tradeClient.fetchUsdtAvailableBalance(creds),
+        typeof this.tradeClient.fetchUsdtBalanceDetails === "function"
+          ? this.tradeClient.fetchUsdtBalanceDetails(creds)
+          : this.tradeClient
+              .fetchUsdtAvailableBalance(creds)
+              .then((a) => ({ walletBalance: -1, availableBalance: a })),
       ]);
-      this.liveBalanceCache = balance;
+      this.liveBalanceCache = balInfo.availableBalance;
+      if (balInfo.walletBalance >= 0) {
+        this.liveWalletBalanceCache = balInfo.walletBalance;
+      }
 
       const posMap = new Map(positions.map((p) => [p.symbol, p]));
       const exOrderByClient = new Set(openOrdersOnExchange.map((o) => o.clientOrderId));
       const exOrderSymbols = new Set(openOrdersOnExchange.map((o) => o.symbol));
+      const exSlSymbols = new Set(
+        openOrdersOnExchange
+          .filter((o) => o.type === "STOP_MARKET" || o.type === "STOP")
+          .map((o) => o.symbol)
+      );
 
       const dbOpenOrders = this.db
         .getOrders(100)
@@ -134,6 +153,23 @@ export class ExecutionEngine {
             ord.pnl = pnl;
             this.db.upsertOrder(ord);
             this.db.appendLog("INFO", "reconcile", `[LIVE] Sàn đã khớp lệnh Limit ${ord.symbol} @ ${ord.entryPrice}.`);
+            if ((ord.slPrice > 0 || ord.tpPrice > 0) && typeof this.tradeClient.placeSlTpProtection === "function") {
+              try {
+                await this.tradeClient.placeSlTpProtection(creds, {
+                  symbol: ord.symbol,
+                  side: ord.side,
+                  slPrice: exSlSymbols.has(ord.symbol) ? 0 : ord.slPrice,
+                  tpPrice: ord.tpPrice,
+                });
+                this.db.appendLog("INFO", "reconcile", `[LIVE] Đã gắn SL/TP bảo vệ cho lệnh Limit vừa khớp ${ord.symbol}.`);
+              } catch (slErr) {
+                this.db.appendLog(
+                  "WARN",
+                  "reconcile",
+                  `[LIVE] Không thể gắn SL/TP tự động cho ${ord.symbol}: ${slErr instanceof Error ? slErr.message : String(slErr)}`
+                );
+              }
+            }
           } else if (!exOrderByClient.has(ord.clientOrderId) && !exOrderSymbols.has(ord.symbol)) {
             ord.status = "CANCELLED";
             ord.updatedAt = now;
@@ -162,6 +198,19 @@ export class ExecutionEngine {
           }
           ord.updatedAt = now;
           this.db.upsertOrder(ord);
+          if (ord.slPrice > 0 && !exSlSymbols.has(ord.symbol) && typeof this.tradeClient.placeSlTpProtection === "function") {
+            try {
+              await this.tradeClient.placeSlTpProtection(creds, {
+                symbol: ord.symbol,
+                side: ord.side,
+                slPrice: ord.slPrice,
+                tpPrice: 0,
+              });
+              this.db.appendLog("INFO", "reconcile", `[LIVE] Đã gắn bù STOP_MARKET bảo vệ cho vị thế ${ord.symbol}.`);
+            } catch {
+              // Sẽ thử lại ở chu kỳ đối soát kế tiếp nếu sàn tạm từ chối
+            }
+          }
         } else {
           // Vị thế đã đóng trên sàn (chạm SL/TP hoặc đóng tay trên điện thoại)
           try {
@@ -258,7 +307,11 @@ export class ExecutionEngine {
       openOrders.reduce((sum, o) => sum + (o.qty * o.entryPrice) / Math.max(1, o.leverage), 0) * 100
     ) / 100;
     const walletBalanceUsdt =
-      config.executionMode === "PAPER" ? rawBalance : rawBalance + lockedMarginUsdt;
+      config.executionMode === "PAPER"
+        ? rawBalance
+        : this.liveWalletBalanceCache !== null && this.liveWalletBalanceCache > 0
+        ? this.liveWalletBalanceCache
+        : rawBalance + lockedMarginUsdt;
     const availableBalanceUsdt =
       config.executionMode === "PAPER" ? Math.max(0, rawBalance - lockedMarginUsdt) : rawBalance;
     const capCapital = config.maxRiskCapitalUsdt && config.maxRiskCapitalUsdt > 0 ? config.maxRiskCapitalUsdt : walletBalanceUsdt;
@@ -419,6 +472,14 @@ export class ExecutionEngine {
       if (!this.credentials) {
         throw new Error("Chế độ LIVE yêu cầu nạp API Key trong Két sắt API trước.");
       }
+      if (typeof this.tradeClient.fetchIsHedgeMode === "function") {
+        const isHedge = await this.tradeClient.fetchIsHedgeMode(this.credentials);
+        if (isHedge) {
+          throw new Error(
+            "Tài khoản Binance Futures đang bật Hedge Mode (Vị thế 2 chiều). Vui lòng chuyển sang One-Way Mode (1 chiều) trên Binance để giao dịch an toàn."
+          );
+        }
+      }
       await this.tradeClient.ensureIsolatedAndLeverage(this.credentials, input.symbol, lev);
       const res = await this.tradeClient.placeOrderWithSlTp(this.credentials, {
         clientOrderId,
@@ -503,7 +564,16 @@ export class ExecutionEngine {
     const now = Date.now();
     if (order.status === "PENDING") {
       if (order.mode === "LIVE" && this.credentials) {
-        await this.tradeClient.cancelOrder(this.credentials, order.symbol, order.clientOrderId);
+        try {
+          await this.tradeClient.cancelOrder(this.credentials, order.symbol, order.clientOrderId);
+        } catch {
+          // Tiếp tục dọn allOpenOrders bên dưới
+        }
+        try {
+          await this.tradeClient.cancelAllOpenOrders(this.credentials, order.symbol);
+        } catch {
+          // Bỏ qua nếu không còn lệnh chờ
+        }
       }
       order.status = "CANCELLED";
       order.pnl = 0;

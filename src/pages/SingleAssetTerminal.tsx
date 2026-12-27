@@ -275,6 +275,18 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
       setFormHint("Đòn bẩy quá cao khiến giá thanh lý (Liq) nằm trong vùng SL! Hãy giảm đòn bẩy.");
       return;
     }
+    if (executionMode === "LIVE" && (slVal <= 0 || leverage >= 20)) {
+      const warnParts: string[] = [];
+      if (slVal <= 0) warnParts.push("CHƯA ĐẶT STOP LOSS (SL = 0)");
+      if (leverage >= 20) warnParts.push(`Đòn bẩy cao ${leverage}x`);
+      const ok = window.confirm(
+        `XÁC NHẬN LỆNH TIỀN THẬT (LIVE):\n` +
+          `• ${side} ${qtyVal} ${bundle.symbol} (${orderType}) @ ${effectiveEntry}\n` +
+          `• Lưu ý rủi ro: ${warnParts.join(" + ")}\n\n` +
+          `Bạn chắc chắn muốn đẩy lệnh thật lên sàn Binance Futures?`
+      );
+      if (!ok) return;
+    }
     setFormHint(null);
     setSubmitting(true);
     try {

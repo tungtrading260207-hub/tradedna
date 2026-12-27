@@ -75,14 +75,31 @@ export class BinanceTradeClient {
     });
   }
 
+  async fetchUsdtBalanceDetails(
+    creds: BinanceTradeCredentials
+  ): Promise<{ walletBalance: number; availableBalance: number }> {
+    const balances = await this.signedRequest<
+      Array<{ asset: string; balance?: string; availableBalance?: string }>
+    >(creds, "GET", "/fapi/v2/balance");
+    const usdt = balances.find((b) => b.asset === "USDT");
+    return {
+      walletBalance: usdt ? Number(usdt.balance ?? usdt.availableBalance ?? 0) : 0,
+      availableBalance: usdt ? Number(usdt.availableBalance ?? 0) : 0,
+    };
+  }
+
   async fetchUsdtAvailableBalance(creds: BinanceTradeCredentials): Promise<number> {
-    const balances = await this.signedRequest<Array<{ asset: string; availableBalance: string }>>(
+    const details = await this.fetchUsdtBalanceDetails(creds);
+    return details.availableBalance;
+  }
+
+  async fetchIsHedgeMode(creds: BinanceTradeCredentials): Promise<boolean> {
+    const res = await this.signedRequest<{ dualSidePosition?: boolean }>(
       creds,
       "GET",
-      "/fapi/v2/balance"
+      "/fapi/v1/positionSide/dual"
     );
-    const usdt = balances.find((b) => b.asset === "USDT");
-    return usdt ? Number(usdt.availableBalance) : 0;
+    return Boolean(res.dualSidePosition);
   }
 
   async fetchOpenPositionsRisk(creds: BinanceTradeCredentials): Promise<ExchangePositionRisk[]> {
@@ -168,10 +185,47 @@ export class BinanceTradeClient {
       }
     }
 
-    await this.signedRequest(creds, "POST", "/fapi/v1/leverage", {
-      symbol,
-      leverage,
-    });
+    try {
+      await this.signedRequest(creds, "POST", "/fapi/v1/leverage", {
+        symbol,
+        leverage,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("-4028")) {
+        throw new Error(
+          `Sàn Binance không hỗ trợ đòn bẩy ${leverage}x cho ${symbol} (Lỗi -4028). Vui lòng hạ đòn bẩy xuống mức hợp lệ của mã này.`
+        );
+      }
+      throw err;
+    }
+  }
+
+  async placeSlTpProtection(
+    creds: BinanceTradeCredentials,
+    params: { symbol: string; side: "LONG" | "SHORT"; slPrice: number; tpPrice: number }
+  ): Promise<void> {
+    const closeSide = params.side === "LONG" ? "SELL" : "BUY";
+    if (params.slPrice > 0) {
+      await this.signedRequest(creds, "POST", "/fapi/v1/order", {
+        symbol: params.symbol,
+        side: closeSide,
+        type: "STOP_MARKET",
+        stopPrice: params.slPrice,
+        closePosition: "true",
+        workingType: "MARK_PRICE",
+      });
+    }
+    if (params.tpPrice > 0) {
+      await this.signedRequest(creds, "POST", "/fapi/v1/order", {
+        symbol: params.symbol,
+        side: closeSide,
+        type: "TAKE_PROFIT_MARKET",
+        stopPrice: params.tpPrice,
+        closePosition: "true",
+        workingType: "MARK_PRICE",
+      });
+    }
   }
 
   async placeOrderWithSlTp(
@@ -231,49 +285,30 @@ export class BinanceTradeClient {
     const actualQty = filledQty > 0 ? filledQty : params.qty;
 
     // LÁ CHẮN SINH TỬ CHO TIỀN THẬT:
-    // Gắn SL & TP cứng; nếu đặt SL thất bại (ví dụ giá giật vượt SL) -> đóng thoát vị thế ngay, tuyệt đối không để chạy trần!
-    try {
-      if (params.slPrice > 0) {
-        await this.signedRequest(creds, "POST", "/fapi/v1/order", {
+    // - Với MARKET: gắn ngay SL & TP cứng; nếu thất bại -> đóng thoát vị thế ngay, không để chạy trần!
+    // - Với LIMIT (chưa khớp): không đặt trước closePosition SL/TP để tránh lỗi hoặc lệnh mồ côi;
+    //   reconcileLiveState sẽ tự động gắn SL/TP bảo vệ ngay khoảnh khắc LIMIT khớp thành vị thế!
+    if (params.orderType === "MARKET") {
+      try {
+        await this.placeSlTpProtection(creds, {
           symbol: params.symbol,
-          side: closeSide,
-          type: "STOP_MARKET",
-          stopPrice: params.slPrice,
-          closePosition: "true",
-          workingType: "MARK_PRICE",
+          side: params.side,
+          slPrice: params.slPrice,
+          tpPrice: params.tpPrice,
         });
-      }
-
-      if (params.tpPrice > 0) {
-        await this.signedRequest(creds, "POST", "/fapi/v1/order", {
-          symbol: params.symbol,
-          side: closeSide,
-          type: "TAKE_PROFIT_MARKET",
-          stopPrice: params.tpPrice,
-          closePosition: "true",
-          workingType: "MARK_PRICE",
-        });
-      }
-    } catch (slTpErr) {
-      if (params.orderType === "MARKET") {
+      } catch (slTpErr) {
         try {
           await this.closePositionMarket(creds, params.symbol, params.side, actualQty);
           await this.cancelAllOpenOrders(creds, params.symbol);
         } catch {
           // Ghi nhận lỗi khẩn cấp
         }
-      } else {
-        try {
-          await this.cancelAllOpenOrders(creds, params.symbol);
-        } catch {
-          // ignore
-        }
+        throw new Error(
+          `Đặt SL/TP trên Binance thất bại nên đã tự động hủy/đóng bảo vệ vị thế: ${
+            slTpErr instanceof Error ? slTpErr.message : String(slTpErr)
+          }`
+        );
       }
-      throw new Error(
-        `Đặt SL/TP trên Binance thất bại nên đã tự động hủy/đóng bảo vệ vị thế: ${
-          slTpErr instanceof Error ? slTpErr.message : String(slTpErr)
-        }`
-      );
     }
 
     return {

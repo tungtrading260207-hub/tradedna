@@ -421,6 +421,39 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
     };
   }
 
+  // 2D. Hướng dẫn riêng trang Phân tích Mã đơn & Biểu đồ TradingView
+  if (
+    !explicitSymbol &&
+    /(ma don|phan tich ma|4 bieu do|chronof|tachyon|cvd|phan ky|signal|tradingview|trading view|bollinger|rsi|net ve|giu net ve|perp|spot|hieu nang|quy trinh|tan dung)/.test(
+      norm
+    )
+  ) {
+    return {
+      intent: "TERMINAL_AND_TV_GUIDE",
+      resolvedSymbol: null,
+      resolvedSector: null,
+      followUpSuggestions: [
+        "Quy trình đánh hiệu quả nhất trên TradeDNA?",
+        "Vốn 500 đô thì cấu hình sao?",
+        "Kèo nào ngon nhất lúc này?",
+      ],
+      text:
+        "🎯 **Hướng dẫn Tận dụng Tối đa Hiệu năng 2 Trang Mới (Mã đơn & TradingView):**\n" +
+        "1. **Trang `Phân tích Mã đơn` (Soi sâu từng mã & Bóp cò chuẩn Quant):**\n" +
+        "   • Gõ **bất kỳ mã nào** trên Binance Futures (không cần `USDT` như `BTC` hay `SKYAI`), hệ thống kéo 500 nến mới nhất và **tự cập nhật mỗi phút**.\n" +
+        "   • **Biểu đồ 1 (ChronoFractal 30 nến):** Soi mây dự phóng, `POC`, `Basis 26`, `MTF 144`, `VOL MA26` và vạch `Entry/SL/TP` vị thế đang mở.\n" +
+        "   • **Biểu đồ 2 (Cấu trúc Sóng & VWAP):** Đường tím **`MTF 144`** tạo các vùng mặt phẳng ngang cân bằng; giá vượt `±2σ` VWAP báo hiệu quá mua/quá bán.\n" +
+        "   • **Biểu đồ 3 (Cá voi & True CVD):** `●` là Cá voi Gom/Xả, `◆` là Bẫy Thanh Khoản, **`▲▼` trên đường giá** là Phân kỳ CVD.\n" +
+        "   • **Biểu đồ 4 (Tachyon & Signal EMA 9):** Cột vượt trên đường vàng `Signal` là lực nén tăng tốc; tụt dưới `Signal` là dấu hiệu cạn lực/tạo đỉnh.\n" +
+        "   • **Đặt lệnh & Auto:** Bấm **Điền thông số AI** để nạp nhanh `Entry/SL/TP/Đòn bẩy`, kiểm tra kỹ `Liq` và `R:R`. Khi **tắt Full-Auto**, lệnh đặt từ đây được bảo vệ nguyên theo ý anh; khi **bật Full-Auto**, bot sẽ tự quản trị chốt/thoát lệnh cùng hệ thống.\n" +
+        "2. **Trang `Biểu đồ TradingView` (Kẻ vẽ & Chỉ báo miễn phí):**\n" +
+        "   • Nạp sẵn **Bollinger Bands + Volume + RSI**, hỗ trợ chuyển nhanh `Perp (.P)` / `Spot` và toàn bộ công cụ vẽ gốc TradingView.\n" +
+        "   • Đã bật **Keep-Alive**: anh chuyển qua lại giữa các tab trong app sẽ **không bị tải lại hay mất nét vẽ**.\n" +
+        "3. **Quy trình phối hợp tối ưu hiệu năng:**\n" +
+        "   • Bước 1: Xem `Xếp hạng Ngành` tìm ngành hút tiền → Bước 2: Lọc `Kèo Vàng Dự phóng` → Bước 3: Kiểm chứng lại 4 tầng ở `Phân tích Mã đơn` & soi thêm cản trên `Biểu đồ TradingView` → Bước 4: Quản lý tập trung tại `Lệnh & Quản trị Rủi ro`.",
+    };
+  }
+
   // 2C. Hỏi hướng dẫn sử dụng, kết nối LIVE, Két sắt API, chuyển máy khác, Khóa trần, Biểu đồ, Tắt app
   if (
     !explicitSymbol &&
@@ -432,13 +465,17 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
       intent: "USER_GUIDE",
       resolvedSymbol: null,
       resolvedSector: null,
-      followUpSuggestions: ["Vốn 500 đô thì cấu hình sao?", "Kiểm tra các lệnh đang mở"],
+      followUpSuggestions: [
+        "Hướng dẫn dùng Phân tích Mã đơn",
+        "Vốn 500 đô thì cấu hình sao?",
+        "Kiểm tra các lệnh đang mở",
+      ],
       text:
         "📘 **Hướng dẫn Vận hành TradeDNA đầy đủ cho anh:**\n" +
-        "1. **Nạp vốn thực (LIVE) & Mang sang máy khác:** Sang tab **Cấu hình & Két sắt API** → nhập `API Key` & `API Secret` vào Két sắt DPAPI bên phải → bấm **Mã hóa & Lưu Khóa** → đổi Chế độ sang **LIVE** → Lưu. Hệ thống **tự đọc số dư thật trên sàn Binance**, không cần nhập tay vốn. *(Khi sang máy tính mới cần nhập lại API Key vì khóa mã hóa theo phần cứng từng máy).* \n" +
+        "1. **Nạp vốn thực (LIVE) & Mang sang máy khác:** Sang tab **Cấu hình & Két sắt API** → nhập `API Key` & `API Secret` vào Két sắt DPAPI bên phải → bấm **Mã hóa & Lưu Khóa** → bật **One-Way Mode** trên Binance Futures → đổi Chế độ sang **LIVE** → Lưu. Hệ thống **tự đọc tổng ví & số dư khả dụng thật trên sàn Binance**, không cần nhập tay vốn. *(Khi sang máy mới cần nhập lại API Key vì khóa mã hóa theo phần cứng).* \n" +
         "2. **Đổi vốn giả lập (PAPER):** Ở tab **Lệnh & Quản trị Rủi ro**, bấm nút **Đặt vốn Paper** trên thẻ Số dư để chọn `$200`, `$500`, `$1,000` hoặc nhập số bất kỳ.\n" +
-        "3. **Khóa trần Vốn tính Risk (`Trần vốn tính Risk`):** Nhập mức vốn trần (VD: `500`) để khi tài khoản lãi lên `$1,000`, bot vẫn chỉ tính Risk trên `$500`, bảo toàn phần lãi dư ra. Nếu ví tụt dưới trần, bot tự hạ Risk theo số dư thực và bật cảnh báo vàng.\n" +
-        "4. **Đọc Biểu đồ 3 khung & Nút thao tác:** Rê chuột lên biểu đồ để bật **trục chữ thập Crosshair** soi giá/thời gian nến; chú thích đường nét đứt nằm ngay trên biểu đồ (`Basis26 Cam`, `MTF144 Tím`, `Entry Xanh dương`, `SL Đỏ`, `TP3 Xanh lá`, `Giá live Trắng`, `Mây dự phóng Vàng`). Nút **Làm mới** kéo ngay giá toàn sàn & đồng bộ sàn LIVE; nút **Đóng tất cả** đóng/hủy toàn bộ vị thế qua 2 bước xác nhận.\n" +
+        "3. **Khóa trần Vốn tính Risk (`Trần vốn tính Risk`):** Nhập mức vốn trần (VD: `500`) để khi tài khoản lãi lên `$1,000`, bot vẫn chỉ tính Risk trên `$500`, bảo toàn phần lãi dư ra.\n" +
+        "4. **Soi chuyên sâu & Kẻ vẽ:** Dùng tab **Phân tích Mã đơn** để soi 4 biểu đồ Quant + đặt lệnh tay chuẩn xác (tới `150x` cho BTC), hoặc tab **Biểu đồ TradingView** (`BB + VOL + RSI`, giữ nguyên nét vẽ khi chuyển tab).\n" +
         "5. **Thoát hẳn app 24/7:** Bấm dấu `X` chỉ thu nhỏ app xuống khay hệ thống để bot tiếp tục chạy ngầm; muốn tắt hẳn hãy chuột phải vào icon TradeDNA ở góc dưới bên phải Windows → chọn **Thoát**.",
     };
   }
@@ -470,8 +507,8 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
         intent: "SYMBOL_NOT_READY",
         resolvedSymbol: targetSymbol,
         resolvedSector: null,
-        followUpSuggestions: ["Kèo nào ngon nhất lúc này?", "Ngành nào đang hút tiền mạnh?"],
-        text: `Mã **${targetSymbol}** hiện chưa nằm trong danh sách Top 40 mã sạch hoặc đã bị bộ lọc siết loại do thanh khoản thấp. Anh có thể kiểm tra lại ở tab **Xếp hạng Ngành** ạ.`,
+        followUpSuggestions: ["Hướng dẫn dùng Phân tích Mã đơn", "Kèo nào ngon nhất lúc này?"],
+        text: `Mã **${targetSymbol}** hiện chưa nằm trong danh sách Top 40 quét tự động do thanh khoản thấp hơn ngưỡng lọc. Tuy nhiên anh có thể gõ thẳng **${targetSymbol}** vào tab **Phân tích Mã đơn** hoặc **Biểu đồ TradingView** để kéo 500 nến mới nhất về soi 4 tầng Quant ngay lập tức ạ.`,
       };
     }
 
