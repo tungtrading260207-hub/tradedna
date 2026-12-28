@@ -472,4 +472,41 @@ export class BinanceTradeClient {
       workingType: "MARK_PRICE",
     });
   }
+
+  /**
+   * Lấy giới hạn maxQty (LOT_SIZE & MARKET_LOT_SIZE) theo đúng môi trường (Testnet hoặc Mainnet).
+   */
+  async fetchExchangeLotLimits(
+    creds: BinanceTradeCredentials
+  ): Promise<Record<string, { maxQty: number; marketMaxQty: number }>> {
+    const res = await fetch(`${this.getBaseUrl(creds)}/fapi/v1/exchangeInfo`, {
+      signal: AbortSignal.timeout(8_000),
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) {
+      throw new Error(`exchangeInfo HTTP ${res.status}`);
+    }
+    const data = (await res.json()) as {
+      symbols?: Array<{
+        symbol: string;
+        status: string;
+        filters?: Array<{ filterType: string; maxQty?: string }>;
+      }>;
+    };
+    const out: Record<string, { maxQty: number; marketMaxQty: number }> = {};
+    for (const s of data.symbols ?? []) {
+      if (s.status !== "TRADING") continue;
+      const lot = s.filters?.find((f) => f.filterType === "LOT_SIZE");
+      const mkt = s.filters?.find((f) => f.filterType === "MARKET_LOT_SIZE");
+      const maxQty = Number(lot?.maxQty ?? 0);
+      const marketMaxQty = Number(mkt?.maxQty ?? 0);
+      if ((Number.isFinite(maxQty) && maxQty > 0) || (Number.isFinite(marketMaxQty) && marketMaxQty > 0)) {
+        out[s.symbol] = {
+          maxQty: Number.isFinite(maxQty) && maxQty > 0 ? maxQty : 0,
+          marketMaxQty: Number.isFinite(marketMaxQty) && marketMaxQty > 0 ? marketMaxQty : 0,
+        };
+      }
+    }
+    return out;
+  }
 }

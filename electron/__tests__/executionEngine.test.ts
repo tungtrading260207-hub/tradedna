@@ -992,4 +992,85 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
       db.close();
     }
   });
+
+  it("Kẹp trần MARKET_LOT_SIZE.maxQty và tự phục hồi khi sàn trả lỗi -4005 (Quantity greater than max quantity)", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tradedna-maxqty-"));
+    tempDirs.push(tmpDir);
+    const db = new LocalDatabase(path.join(tmpDir, "test.sqlite"));
+    try {
+      let attempt = 0;
+      const mockTradeClient = {
+        fetchUsdtBalanceDetails: async () => ({ walletBalance: 5000, availableBalance: 5000 }),
+        fetchIsHedgeMode: async () => false,
+        ensureIsolatedAndLeverage: async () => {},
+        fetchExchangeLotLimits: async () => ({
+          BIGTIMEUSDT: { maxQty: 10_000_000, marketMaxQty: attempt === 0 ? 1_200_000 : 1_000_000 },
+        }),
+        placeOrderWithSlTp: async (_creds: unknown, req: { symbol: string; entryPrice: number; qty: number }) => {
+          attempt++;
+          if (req.qty > 1_000_000) {
+            throw new Error('Binance Trade HTTP 400: {"code":-4005,"msg":"Quantity greater than max quantity."}');
+          }
+          return {
+            exchangeOrderId: "888",
+            filledPrice: req.entryPrice,
+            filledQty: req.qty,
+          };
+        },
+      } as unknown as import("../execution/binanceTradeClient").BinanceTradeClient;
+
+      const engine = new ExecutionEngine(
+        db,
+        new CircuitBreaker({ name: "maxqty-test", failureThreshold: 5, cooldownMs: 10_000 }),
+        mockTradeClient
+      );
+      engine.setSymbolSpecs(
+        new Map([
+          [
+            "BIGTIMEUSDT",
+            {
+              symbol: "BIGTIMEUSDT",
+              tickSize: 0.000001,
+              stepSize: 1,
+              minQty: 1,
+              minNotional: 5,
+              maxQty: 90_000_000,
+              marketMaxQty: 13_000_000,
+            },
+          ],
+        ])
+      );
+
+      const liveCfg = {
+        ...DEFAULT_ENGINE_CONFIG,
+        executionMode: "LIVE" as const,
+        riskPct: 4,
+        maxRiskCapitalUsdt: 5000,
+      };
+      engine.setCredentials({ apiKey: "k", apiSecret: "s", testnet: true });
+      await engine.refreshLiveBalanceIfNeeded(liveCfg);
+
+      const ord = await engine.placeOrder(
+        {
+          symbol: "BIGTIMEUSDT",
+          sector: "GAMEFI",
+          side: "SHORT",
+          entryPrice: 0.0045,
+          slPrice: 0.00468,
+          tpPrice: 0.004,
+          leverage: 20,
+          orderType: "MARKET",
+        },
+        liveCfg
+      );
+
+      expect(attempt).toBe(2);
+      expect(ord.status).toBe("ACTIVE");
+      expect(ord.qty).toBe(1_000_000);
+      const logs = db.getRecentLogs(10);
+      expect(logs.some((l) => l.message.includes("-4005"))).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
 });

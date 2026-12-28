@@ -60,6 +60,8 @@ export class ExecutionEngine {
   private liveBalanceCache = 0;
   private liveWalletBalanceCache: number | null = null;
   private leverageBracketsCache: Record<string, number> = {};
+  private lotLimitsCache: Record<string, { maxQty: number; marketMaxQty: number }> = {};
+  private lotLimitsLoadedTestnet: boolean | null = null;
   private lastAccountVerify: AccountVerifyResult | null = null;
   private usdtVndRate = 25_500;
   private symbolSpecs = new Map<string, SymbolExchangeSpec>();
@@ -82,6 +84,8 @@ export class ExecutionEngine {
     this.credentials = creds;
     if (!creds) {
       this.leverageBracketsCache = {};
+      this.lotLimitsCache = {};
+      this.lotLimitsLoadedTestnet = null;
       this.lastAccountVerify = null;
     }
   }
@@ -117,6 +121,7 @@ export class ExecutionEngine {
       if (Object.keys(res.leverageMap).length > 0) {
         this.leverageBracketsCache = res.leverageMap;
       }
+      await this.ensureLotLimitsLoaded(target);
       this.db.appendLog(
         "INFO",
         "execution",
@@ -132,8 +137,37 @@ export class ExecutionEngine {
     this.symbolSpecs = specs;
   }
 
+  private async ensureLotLimitsLoaded(creds: BinanceTradeCredentials, force = false): Promise<void> {
+    if (!force && this.lotLimitsLoadedTestnet === creds.testnet && Object.keys(this.lotLimitsCache).length > 0) {
+      return;
+    }
+    if (typeof this.tradeClient.fetchExchangeLotLimits !== "function") return;
+    try {
+      const limits = await this.tradeClient.fetchExchangeLotLimits(creds);
+      if (Object.keys(limits).length > 0) {
+        this.lotLimitsCache = limits;
+        this.lotLimitsLoadedTestnet = creds.testnet;
+      }
+    } catch {
+      // Giữ cache cũ nếu mạng tạm nghẽn
+    }
+  }
+
+  private getEffectiveMaxQty(symbol: string, orderType: "MARKET" | "LIMIT"): number {
+    const spec = this.symbolSpecs.get(symbol);
+    const liveLimit = this.lotLimitsCache[symbol];
+    const lotMax = liveLimit?.maxQty || spec?.maxQty || 0;
+    const mktMax = liveLimit?.marketMaxQty || spec?.marketMaxQty || 0;
+    if (orderType === "MARKET") {
+      if (lotMax > 0 && mktMax > 0) return Math.min(lotMax, mktMax);
+      return mktMax > 0 ? mktMax : lotMax;
+    }
+    return lotMax;
+  }
+
   async refreshLiveBalanceIfNeeded(config: RiskAndEngineConfig): Promise<void> {
     if (config.executionMode === "LIVE" && this.credentials) {
+      await this.ensureLotLimitsLoaded(this.credentials);
       try {
         if (typeof this.tradeClient.fetchUsdtBalanceDetails === "function") {
           const details = await this.tradeClient.fetchUsdtBalanceDetails(this.credentials);
@@ -555,6 +589,11 @@ export class ExecutionEngine {
     if (qty * input.entryPrice > maxNotional) {
       qty = maxNotional / input.entryPrice;
     }
+    // Kẹp trần maxQty của sàn (LOT_SIZE & MARKET_LOT_SIZE) để tránh lỗi -4005
+    const maxAllowedQty = this.getEffectiveMaxQty(input.symbol, input.orderType);
+    if (maxAllowedQty > 0 && qty > maxAllowedQty) {
+      qty = maxAllowedQty;
+    }
     qty = spec ? quantizeByStep(qty, spec.stepSize, spec.minQty) : quantizeQty(qty, input.entryPrice);
     if (qty <= 0) {
       throw new Error("Khối lượng tính toán nhỏ hơn mức tối thiểu (minQty) của sàn.");
@@ -619,16 +658,55 @@ export class ExecutionEngine {
         }
       }
       await this.tradeClient.ensureIsolatedAndLeverage(this.credentials, input.symbol, lev);
-      const res = await this.tradeClient.placeOrderWithSlTp(this.credentials, {
-        clientOrderId,
-        symbol: input.symbol,
-        side: input.side,
-        orderType: input.orderType,
-        qty,
-        entryPrice: entryPriceNorm,
-        slPrice: slPriceNorm,
-        tpPrice: tpPriceNorm,
-      });
+      await this.ensureLotLimitsLoaded(this.credentials);
+      const recheckMax = this.getEffectiveMaxQty(input.symbol, input.orderType);
+      if (recheckMax > 0 && qty > recheckMax) {
+        qty = spec ? quantizeByStep(recheckMax, spec.stepSize, spec.minQty) : quantizeQty(recheckMax, input.entryPrice);
+      }
+      let res: { exchangeOrderId: string; filledPrice: number; filledQty: number };
+      try {
+        res = await this.tradeClient.placeOrderWithSlTp(this.credentials, {
+          clientOrderId,
+          symbol: input.symbol,
+          side: input.side,
+          orderType: input.orderType,
+          qty,
+          entryPrice: entryPriceNorm,
+          slPrice: slPriceNorm,
+          tpPrice: tpPriceNorm,
+        });
+      } catch (orderErr) {
+        const errMsg = orderErr instanceof Error ? orderErr.message : String(orderErr);
+        if (errMsg.includes("-4005") || errMsg.toLowerCase().includes("max quantity")) {
+          await this.ensureLotLimitsLoaded(this.credentials, true);
+          const refreshedMax = this.getEffectiveMaxQty(input.symbol, input.orderType);
+          const fallbackRaw = refreshedMax > 0 && refreshedMax < qty ? refreshedMax : qty * 0.5;
+          const retryQty = spec
+            ? quantizeByStep(fallbackRaw, spec.stepSize, spec.minQty)
+            : quantizeQty(fallbackRaw, input.entryPrice);
+          if (retryQty > 0 && retryQty < qty && retryQty * entryPriceNorm >= minNotional) {
+            this.db.appendLog(
+              "INFO",
+              "execution",
+              `[LIVE] ${input.symbol} chạm trần maxQty (-4005) với qty=${qty}. Tự động hạ khối lượng xuống ${retryQty} và đặt lại ngay.`
+            );
+            res = await this.tradeClient.placeOrderWithSlTp(this.credentials, {
+              clientOrderId: `${clientOrderId}_R1`,
+              symbol: input.symbol,
+              side: input.side,
+              orderType: input.orderType,
+              qty: retryQty,
+              entryPrice: entryPriceNorm,
+              slPrice: slPriceNorm,
+              tpPrice: tpPriceNorm,
+            });
+          } else {
+            throw orderErr;
+          }
+        } else {
+          throw orderErr;
+        }
+      }
       exchangeOrderId = res.exchangeOrderId;
       actualEntryPrice = res.filledPrice;
       actualQty = res.filledQty;

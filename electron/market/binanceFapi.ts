@@ -25,6 +25,8 @@ export interface SymbolExchangeSpec {
   stepSize: number;
   minQty: number;
   minNotional: number;
+  maxQty?: number;
+  marketMaxQty?: number;
 }
 
 export class BinanceFapiClient {
@@ -77,6 +79,7 @@ export class BinanceFapiClient {
           tickSize?: string;
           stepSize?: string;
           minQty?: string;
+          maxQty?: string;
           notional?: string;
         }>;
       }>;
@@ -87,13 +90,18 @@ export class BinanceFapiClient {
       if (s.contractType === "PERPETUAL" && s.status === "TRADING" && s.quoteAsset === "USDT") {
         const priceFilter = s.filters?.find((f) => f.filterType === "PRICE_FILTER");
         const lotFilter = s.filters?.find((f) => f.filterType === "LOT_SIZE");
+        const marketLotFilter = s.filters?.find((f) => f.filterType === "MARKET_LOT_SIZE");
         const notionalFilter = s.filters?.find((f) => f.filterType === "MIN_NOTIONAL");
+        const lotMax = Number(lotFilter?.maxQty ?? 0);
+        const mktMax = Number(marketLotFilter?.maxQty ?? 0);
         map.set(s.symbol, {
           symbol: s.symbol,
           tickSize: Number(priceFilter?.tickSize ?? 0.0001) || 0.0001,
           stepSize: Number(lotFilter?.stepSize ?? 0.001) || 0.001,
           minQty: Number(lotFilter?.minQty ?? 0.001) || 0.001,
           minNotional: Number(notionalFilter?.notional ?? 5) || 5,
+          maxQty: Number.isFinite(lotMax) && lotMax > 0 ? lotMax : undefined,
+          marketMaxQty: Number.isFinite(mktMax) && mktMax > 0 ? mktMax : undefined,
         });
       }
     }
