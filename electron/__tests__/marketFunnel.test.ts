@@ -125,4 +125,34 @@ describe("Bước 2 — Phân ngành & Bộ lọc Siết Mã Rác Động", () =
     expect(syms).toContain("COIN44USDT"); // Nguồn 4: RS Breakout ngoài Top 25 và không phải Leader
     expect(picked.length).toBeLessThanOrEqual(50);
   });
+
+  it("selectSmartCandidates hỗ trợ Nguồn 5 (Funding Extreme & Trades Intensity) và mở rộng phễu tối đa 60 mã", () => {
+    const assets = Array.from({ length: 70 }, (_, idx) => ({
+      symbol: `TOK${idx}USDT`,
+      sector: `SECTOR_${idx % 5}`,
+      lastPrice: 1,
+      priceChangePercent: 0.5,
+      rsVsBtc24h: 0.2,
+      quoteVolume24h: (70 - idx) * 1_000_000,
+      tradesCount24h: idx === 69 ? 950_000 : 1_000 + idx,
+      volatility24hPct: 1.5,
+      liquidityRankScore: 100 - idx,
+      fundingRatePct: idx === 68 ? -0.15 : 0.005,
+      openInterestUsd: 10_000_000,
+      takerBuyPct1h: 50,
+    }));
+
+    const picked = selectSmartCandidates({
+      cleanAssets: assets,
+      sectors: [],
+      openOrderSymbols: [],
+      maxTotal: 60,
+    });
+
+    const syms = picked.map((a) => a.symbol);
+    expect(syms).toContain("TOK0USDT");  // Nguồn 2: Top Volume
+    expect(syms).toContain("TOK68USDT"); // Nguồn 5: Funding Extreme
+    expect(syms).toContain("TOK69USDT"); // Nguồn 5: Trades Intensity
+    expect(picked.length).toBeLessThanOrEqual(60);
+  });
 });

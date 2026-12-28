@@ -356,6 +356,9 @@ export default function App() {
   }, [activeTab, tvMounted]);
   const [forecastOnlyGolden, setForecastOnlyGolden] = useState(false);
   const [forecastBiasFilter, setForecastBiasFilter] = useState<"ALL" | "LONG" | "SHORT">("ALL");
+  const [forecastSearch, setForecastSearch] = useState("");
+  const [forecastSortKey, setForecastSortKey] = useState<"default" | "symbol" | "score" | "rr" | "state">("default");
+  const [forecastSortDir, setForecastSortDir] = useState<"asc" | "desc">("desc");
   const [selectedSector, setSelectedSector] = useState<string>("ALL");
   const [searchSymbol, setSearchSymbol] = useState("");
   const [cleanSortKey, setCleanSortKey] = useState<
@@ -1892,7 +1895,14 @@ export default function App() {
                       Cập nhật lần cuối: {formatTime(forecast?.evaluatedAt ?? null)} • Tự động lưu lịch sử xuống SQLite
                     </p>
                   </div>
-                  <div className="flex items-center gap-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                    <input
+                      type="text"
+                      value={forecastSearch}
+                      onChange={(e) => setForecastSearch(e.target.value)}
+                      placeholder="Tìm mã (BTC, SOL...)"
+                      className="w-36 rounded-lg border border-border bg-input px-2.5 py-1.5 text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                    />
                     <label className="flex cursor-pointer items-center gap-1.5">
                       <input
                         type="checkbox"
@@ -1914,30 +1924,102 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="max-h-[460px] overflow-y-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="sticky top-0 bg-background">
-                      <tr className="border-b border-border text-[11px] uppercase text-muted-foreground">
-                        <th className="py-2 pr-3">Mã & Ngành</th>
-                        <th className="py-2 pr-3 text-center">Hạng</th>
-                        <th className="py-2 pr-3 text-center">1D / 1H / 5M</th>
-                        <th className="py-2 pr-3 text-right">Giá / Entry</th>
-                        <th className="py-2 pr-3 text-right">SL / TP1 / TP3</th>
-                        <th className="py-2 pr-3 text-right">R:R / Đòn bẩy</th>
-                        <th className="py-2 pr-3">Trạng thái Thời điểm Vàng</th>
-                        <th className="py-2 text-right">Duyệt 1-Click</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(forecast?.items ?? [])
-                        .filter(
-                          (it) =>
-                            !forecastOnlyGolden ||
-                            it.triggerState === "GOLDEN_TRIGGER" ||
-                            it.triggerState === "WAITING_PULLBACK"
-                        )
-                        .filter((it) => forecastBiasFilter === "ALL" || it.direction === forecastBiasFilter)
-                        .map((it) => {
+                {(() => {
+                  const openOrderSymbols = new Set(
+                    (executionSnap?.openOrders ?? [])
+                      .filter((o) => o.status === "ACTIVE" || o.status === "PENDING")
+                      .map((o) => o.symbol)
+                  );
+                  const formatMicroPrice = (val: number, refPrice: number): string => {
+                    if (!Number.isFinite(val)) return "—";
+                    if (refPrice > 0 && refPrice < 0.001) return val.toFixed(7);
+                    if (refPrice > 0 && refPrice < 0.01) return val.toFixed(6);
+                    if (refPrice > 0 && refPrice < 0.1) return val.toFixed(5);
+                    if (refPrice > 0 && refPrice < 1) return val.toFixed(4);
+                    return String(val);
+                  };
+                  const toggleForecastSort = (key: "symbol" | "score" | "rr" | "state") => {
+                    if (forecastSortKey === key) {
+                      setForecastSortDir((d) => (d === "desc" ? "asc" : "desc"));
+                    } else {
+                      setForecastSortKey(key);
+                      setForecastSortDir(key === "symbol" ? "asc" : "desc");
+                    }
+                  };
+                  const sortArrow = (key: "symbol" | "score" | "rr" | "state") =>
+                    forecastSortKey === key ? (forecastSortDir === "desc" ? " ↓" : " ↑") : "";
+                  const stateRank = (st: string) =>
+                    st === "GOLDEN_TRIGGER"
+                      ? 4
+                      : st === "WAITING_PULLBACK"
+                        ? 3
+                        : st === "WATCHING"
+                          ? 2
+                          : 1;
+                  const q = forecastSearch.trim().toUpperCase();
+                  const filteredItems = (forecast?.items ?? [])
+                    .filter(
+                      (it) =>
+                        !forecastOnlyGolden ||
+                        it.triggerState === "GOLDEN_TRIGGER" ||
+                        it.triggerState === "WAITING_PULLBACK"
+                    )
+                    .filter((it) => forecastBiasFilter === "ALL" || it.direction === forecastBiasFilter)
+                    .filter((it) => !q || it.symbol.toUpperCase().includes(q) || it.sector.toUpperCase().includes(q));
+                  const sortedItems =
+                    forecastSortKey === "default"
+                      ? filteredItems
+                      : [...filteredItems].sort((a, b) => {
+                          let cmp = 0;
+                          if (forecastSortKey === "symbol") {
+                            cmp = a.symbol.localeCompare(b.symbol);
+                          } else if (forecastSortKey === "score") {
+                            cmp = a.score - b.score;
+                          } else if (forecastSortKey === "rr") {
+                            cmp = a.riskRewardRatio - b.riskRewardRatio;
+                          } else if (forecastSortKey === "state") {
+                            cmp = stateRank(a.triggerState) - stateRank(b.triggerState);
+                          }
+                          return forecastSortDir === "asc" ? cmp : -cmp;
+                        });
+                  return (
+                    <div className="max-h-[460px] overflow-y-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="sticky top-0 bg-background">
+                          <tr className="border-b border-border text-[11px] uppercase text-muted-foreground">
+                            <th
+                              onClick={() => toggleForecastSort("symbol")}
+                              className="cursor-pointer select-none py-2 pr-3 hover:text-foreground"
+                            >
+                              Mã & Ngành{sortArrow("symbol")}
+                            </th>
+                            <th
+                              onClick={() => toggleForecastSort("score")}
+                              className="cursor-pointer select-none py-2 pr-3 text-center hover:text-foreground"
+                            >
+                              Hạng{sortArrow("score")}
+                            </th>
+                            <th className="py-2 pr-3 text-center">1D / 1H / 5M</th>
+                            <th className="py-2 pr-3 text-right">Giá / Entry</th>
+                            <th className="py-2 pr-3 text-right">SL / TP1 / TP3</th>
+                            <th
+                              onClick={() => toggleForecastSort("rr")}
+                              className="cursor-pointer select-none py-2 pr-3 text-right hover:text-foreground"
+                            >
+                              R:R / Đòn bẩy{sortArrow("rr")}
+                            </th>
+                            <th
+                              onClick={() => toggleForecastSort("state")}
+                              className="cursor-pointer select-none py-2 pr-3 hover:text-foreground"
+                            >
+                              Trạng thái Thời điểm Vàng{sortArrow("state")}
+                            </th>
+                            <th className="py-2 text-right">Duyệt 1-Click</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {sortedItems.map((it) => {
+                            const isRunning = openOrderSymbols.has(it.symbol);
                           const tierColor =
                             it.tier === "S-TIER"
                               ? "text-primary"
@@ -1965,7 +2047,31 @@ export default function App() {
                               }`}
                             >
                               <td className="py-2.5 pr-3">
-                                <div className="font-mono font-bold text-primary">{it.symbol}</div>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setActiveTab("analysis");
+                                      if (window.desktopApi) {
+                                        void window.desktopApi
+                                          .setFocusedAsset(it.symbol, singleAnalysis?.interval ?? "1h")
+                                          .then((res) => {
+                                            if (res.ok && res.bundle) setSingleAnalysis(res.bundle);
+                                          });
+                                      }
+                                    }}
+                                    title="Bấm để mở Phân tích Mã đơn"
+                                    className="font-mono font-bold text-primary underline-offset-2 hover:underline"
+                                  >
+                                    {it.symbol}
+                                  </button>
+                                  {isRunning && (
+                                    <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
+                                      ĐANG CHẠY
+                                    </span>
+                                  )}
+                                </div>
                                 <div className="text-[10px] text-muted-foreground">{it.sector}</div>
                               </td>
                               <td className="py-2.5 pr-3 text-center">
@@ -2020,9 +2126,12 @@ export default function App() {
                                 </div>
                               </td>
                               <td className="py-2.5 pr-3 text-right font-mono text-[11px]">
-                                <div className="text-rose-400">SL: {it.stopLoss}</div>
+                                <div className="text-rose-400">
+                                  SL: {formatMicroPrice(it.stopLoss, it.lastPrice)}
+                                </div>
                                 <div className="text-emerald-400">
-                                  TP: {it.takeProfit1} → {it.takeProfit3}
+                                  TP: {formatMicroPrice(it.takeProfit1, it.lastPrice)} →{" "}
+                                  {formatMicroPrice(it.takeProfit3, it.lastPrice)}
                                 </div>
                               </td>
                               <td className="py-2.5 pr-3 text-right font-mono">
@@ -2040,15 +2149,26 @@ export default function App() {
                                 {(it.triggerState === "GOLDEN_TRIGGER" ||
                                   it.triggerState === "WAITING_PULLBACK") &&
                                 it.direction !== "NEUTRAL" ? (
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      void handleQuickOrder(it);
-                                    }}
-                                    className="rounded border border-primary/50 bg-transparent px-2.5 py-1 text-[11px] font-bold text-primary transition hover:border-primary hover:bg-primary/10"
-                                  >
-                                    {it.triggerState === "GOLDEN_TRIGGER" ? "Vào Ngay" : "Đặt Limit"}
-                                  </button>
+                                  isRunning ? (
+                                    <button
+                                      type="button"
+                                      disabled
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="cursor-not-allowed rounded border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-bold text-emerald-300 opacity-80"
+                                    >
+                                      Đang giữ
+                                    </button>
+                                  ) : (
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleQuickOrder(it);
+                                      }}
+                                      className="rounded border border-primary/50 bg-transparent px-2.5 py-1 text-[11px] font-bold text-primary transition hover:border-primary hover:bg-primary/10"
+                                    >
+                                      {it.triggerState === "GOLDEN_TRIGGER" ? "Vào Ngay" : "Đặt Limit"}
+                                    </button>
+                                  )
                                 ) : (
                                   <span className="text-[10px] text-muted-foreground">—</span>
                                 )}
@@ -2059,6 +2179,8 @@ export default function App() {
                     </tbody>
                   </table>
                 </div>
+                  );
+                })()}
               </div>
             </div>
           )}

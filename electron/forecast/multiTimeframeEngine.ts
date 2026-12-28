@@ -183,8 +183,8 @@ export class MultiTimeframeForecastEngine {
       sectorMap.set(s.sector, s);
     }
 
-    // Luôn bao gồm tối đa 50 ứng viên thông minh (Top Vol + Sector Leaders + RS Breakout) + TOÀN BỘ mã đang giữ lệnh
-    const smartPool = params.cleanAssets.slice(0, 50);
+    // Luôn bao gồm tối đa 60 ứng viên thông minh (Top Vol + Sector Leaders + RS + Funding/Trades) + TOÀN BỘ mã đang giữ lệnh
+    const smartPool = params.cleanAssets.slice(0, 60);
     const topSet = new Set(smartPool.map((a) => a.symbol));
     const priorityAssets = params.cleanAssets.filter((a) => priority.has(a.symbol) && !topSet.has(a.symbol));
     const targetAssets = [...priorityAssets, ...smartPool];
@@ -550,10 +550,14 @@ export class MultiTimeframeForecastEngine {
       if ((isLong && asset.rsVsBtc24h > 0) || (!isLong && asset.rsVsBtc24h < 0)) {
         score += 5;
       }
-      // Cộng điểm hội tụ lượng tử từ lõi ChronoFractal gốc
+      // Cộng điểm hội tụ lượng tử từ lõi ChronoFractal gốc + động lượng dẫn trước CVD/Tachyon
       if (ana1h.convictionTier === "ROYAL_SNIPER") score += 6;
       else if (ana1h.convictionTier === "HIGH_CONVICTION") score += 3;
       if (ana1h.isTripleWaveAligned) score += 4;
+      const sb = ana1h.smartBias ?? 0;
+      if ((isLong && sb >= 0.25) || (!isLong && sb <= -0.25)) {
+        score += 3;
+      }
     }
 
     // Hội tụ Sức mạnh Ngành & Leader kéo ngành (Sector Confluence Bonus)
