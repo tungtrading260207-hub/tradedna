@@ -854,4 +854,142 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
       db.close();
     }
   });
+
+  it("Cách ly PAPER/LIVE: Lệnh ACTIVE bên PAPER không chặn Full-Auto bên LIVE và lỗi 1 mã không làm dừng mã sau", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tradedna-isolation-"));
+    tempDirs.push(tmpDir);
+    const db = new LocalDatabase(path.join(tmpDir, "test.sqlite"));
+    try {
+      const mockTradeClient = {
+        fetchUsdtBalanceDetails: async () => ({ walletBalance: 5000, availableBalance: 5000 }),
+        fetchIsHedgeMode: async () => false,
+        ensureIsolatedAndLeverage: async () => {},
+        placeOrderWithSlTp: async (_creds: unknown, req: { symbol: string; entryPrice: number; qty: number }) => {
+          if (req.symbol === "BADCOINUSDT") {
+            throw new Error("Binance -4164: Order notional quá nhỏ");
+          }
+          return {
+            exchangeOrderId: "777",
+            filledPrice: req.entryPrice,
+            filledQty: req.qty,
+          };
+        },
+      } as unknown as import("../execution/binanceTradeClient").BinanceTradeClient;
+
+      const engine = new ExecutionEngine(
+        db,
+        new CircuitBreaker({ name: "isolation-test", failureThreshold: 5, cooldownMs: 10_000 }),
+        mockTradeClient
+      );
+
+      // 1. Mở sẵn BIGTIMEUSDT (cùng ngành GAMEFI) ở chế độ PAPER
+      const paperCfg = { ...DEFAULT_ENGINE_CONFIG, executionMode: "PAPER" as const, autoTradeEnabled: false };
+      await engine.placeOrder(
+        {
+          symbol: "BIGTIMEUSDT",
+          sector: "GAMEFI",
+          side: "SHORT",
+          entryPrice: 0.0045,
+          slPrice: 0.0047,
+          tpPrice: 0.004,
+          leverage: 20,
+          orderType: "MARKET",
+        },
+        paperCfg
+      );
+
+      // 2. Chuyển sang chế độ LIVE Full-Auto: BADCOINUSDT lỗi riêng lẻ -> phải ghi log & tiếp tục mở BIGTIMEUSDT thành công
+      const liveCfg = { ...DEFAULT_ENGINE_CONFIG, executionMode: "LIVE" as const, autoTradeEnabled: true };
+      engine.setCredentials({ apiKey: "k", apiSecret: "s", testnet: true });
+      await engine.refreshLiveBalanceIfNeeded(liveCfg);
+
+      const forecast = {
+        evaluatedCount: 2,
+        goldenTriggerCount: 2,
+        waitingPullbackCount: 0,
+        sTierCount: 2,
+        marketRegimeBlocked: false,
+        evaluatedAt: Date.now(),
+        items: [
+          {
+            symbol: "BADCOINUSDT",
+            sector: "MEME",
+            tier: "S-TIER" as const,
+            score: 99,
+            direction: "SHORT" as const,
+            triggerState: "GOLDEN_TRIGGER" as const,
+            triggerReason: "Test",
+            lastPrice: 1,
+            suggestedEntry: 1,
+            stopLoss: 1.05,
+            takeProfit1: 0.95,
+            takeProfit2: 0.9,
+            takeProfit3: 0.85,
+            projectedTarget1H: 0.85,
+            riskRewardRatio: 3,
+            effectiveRRAtCurrentPrice: 3,
+            entryDriftPct: 0,
+            slDistancePct: 5,
+            optimalLeverage: 10,
+            liquidationPrice: 1.1,
+            tf1d: { bias: "SHORT" as const, probability: 70, expectedReturnPct: -4, regime: "BEAR", projectedBarsCount: 30 },
+            tf1h: { bias: "SHORT" as const, probability: 70, expectedReturnPct: -3, regime: "BEAR", projectedBarsCount: 30 },
+            tf5m: { bias: "SHORT" as const, probability: 70, expectedReturnPct: -1, regime: "BEAR", projectedBarsCount: 30 },
+            fundingRatePct: 0,
+            openInterestUsd: 1e8,
+            takerBuyPct1h: 40,
+            rsVsBtc24h: -2.5,
+            smartBias: -0.3,
+            updatedAt: Date.now(),
+          },
+          {
+            symbol: "BIGTIMEUSDT",
+            sector: "GAMEFI",
+            tier: "S-TIER" as const,
+            score: 98,
+            direction: "SHORT" as const,
+            triggerState: "GOLDEN_TRIGGER" as const,
+            triggerReason: "Test",
+            lastPrice: 0.0045,
+            suggestedEntry: 0.0045,
+            stopLoss: 0.0047,
+            takeProfit1: 0.0043,
+            takeProfit2: 0.0041,
+            takeProfit3: 0.004,
+            projectedTarget1H: 0.004,
+            riskRewardRatio: 2.5,
+            effectiveRRAtCurrentPrice: 2.5,
+            entryDriftPct: 0,
+            slDistancePct: 4.4,
+            optimalLeverage: 20,
+            liquidationPrice: 0.00472,
+            tf1d: { bias: "SHORT" as const, probability: 63, expectedReturnPct: -12, regime: "BEAR", projectedBarsCount: 30 },
+            tf1h: { bias: "SHORT" as const, probability: 63, expectedReturnPct: -8, regime: "BEAR", projectedBarsCount: 30 },
+            tf5m: { bias: "SHORT" as const, probability: 50, expectedReturnPct: -2, regime: "BEAR", projectedBarsCount: 30 },
+            fundingRatePct: 0,
+            openInterestUsd: 1e8,
+            takerBuyPct1h: 40,
+            rsVsBtc24h: -2.5,
+            smartBias: -0.3,
+            updatedAt: Date.now(),
+          },
+        ],
+      };
+
+      const snap = await engine.processCycle({
+        priceMap: new Map([
+          ["BADCOINUSDT", 1],
+          ["BIGTIMEUSDT", 0.0045],
+        ]),
+        forecast,
+        config: liveCfg,
+      });
+
+      expect(snap.openOrders.some((o) => o.symbol === "BIGTIMEUSDT" && o.mode === "LIVE")).toBe(true);
+      const logs = db.getRecentLogs(20);
+      expect(logs.some((l) => l.message.includes("Full-Auto bỏ qua BADCOINUSDT"))).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
 });

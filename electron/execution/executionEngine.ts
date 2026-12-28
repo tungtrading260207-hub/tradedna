@@ -64,6 +64,8 @@ export class ExecutionEngine {
   private usdtVndRate = 25_500;
   private symbolSpecs = new Map<string, SymbolExchangeSpec>();
   private readonly livePnlCache = new Map<string, number>();
+  private lastRegimeLogAt = 0;
+  private readonly lastAutoSkipLogAt = new Map<string, number>();
 
   constructor(db: LocalDatabase, tradeBreaker: CircuitBreaker, customTradeClient?: BinanceTradeClient) {
     this.db = db;
@@ -936,9 +938,22 @@ export class ExecutionEngine {
       }
     }
 
-    // 2. Chế độ Tự động hoàn toàn (Full-Auto) — Chống dồn ngành (Max 1/ngành), Cooldown 6h sau lệnh lỗ & Regime Shield
-    if (config.autoTradeEnabled && forecast && !forecast.marketRegimeBlocked) {
-      const recentAll = this.db.getOrders(100);
+    // 2. Chế độ Tự động hoàn toàn (Full-Auto) — Cách ly tuyệt đối PAPER/LIVE, Chống dồn ngành (Max 1/ngành), Cooldown 6h sau lệnh lỗ & Regime Shield
+    if (config.autoTradeEnabled && forecast) {
+      const nowMs = Date.now();
+      if (forecast.marketRegimeBlocked) {
+        if (nowMs - this.lastRegimeLogAt >= 15 * 60_000) {
+          this.lastRegimeLogAt = nowMs;
+          this.db.appendLog(
+            "WARN",
+            "execution",
+            `[${config.executionMode}] Lá chắn Regime Shield đang tạm khóa Full-Auto do thị trường đi ngang/nhiễu (BTC Efficiency thấp hoặc >75% mã NEUTRAL).`
+          );
+        }
+        return this.getSnapshot(config);
+      }
+
+      const recentAll = this.db.getOrders(100).filter((o) => o.mode === config.executionMode);
       const activeOrders = recentAll.filter((o) => o.status === "ACTIVE" || o.status === "PENDING");
       const activeSectors = new Set(
         activeOrders
@@ -949,7 +964,6 @@ export class ExecutionEngine {
       let activeShorts = activeOrders.filter((o) => o.side === "SHORT").length;
       const maxPerDirection = Math.max(2, Math.ceil(config.maxOpenPositions * 0.75));
       const cooldownMs = 6 * 3600_000;
-      const nowMs = Date.now();
 
       for (const item of forecast.items) {
         if (item.triggerState !== "GOLDEN_TRIGGER") continue;
@@ -1001,9 +1015,30 @@ export class ExecutionEngine {
           if (item.sector) activeSectors.add(item.sector);
           if (item.direction === "LONG") activeLongs++;
           else activeShorts++;
-        } catch {
-          // Dừng im lặng nếu chạm giới hạn lệnh mở hoặc trùng mã
-          break;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const isGlobalAccountBlock =
+            msg.includes("Kill-Switch") ||
+            msg.includes("Đã đạt giới hạn") ||
+            msg.includes("quá thấp") ||
+            msg.includes("nạp API Key") ||
+            msg.includes("Hedge Mode");
+          const logKey = isGlobalAccountBlock ? "__GLOBAL__" : item.symbol;
+          const prevLogAt = this.lastAutoSkipLogAt.get(logKey) ?? 0;
+          if (nowMs - prevLogAt >= 15 * 60_000) {
+            if (this.lastAutoSkipLogAt.size > 200) {
+              this.lastAutoSkipLogAt.clear();
+            }
+            this.lastAutoSkipLogAt.set(logKey, nowMs);
+            this.db.appendLog(
+              "WARN",
+              "execution",
+              `[${config.executionMode}] Full-Auto bỏ qua ${isGlobalAccountBlock ? "chu kỳ" : item.symbol}: ${msg}`
+            );
+          }
+          if (isGlobalAccountBlock) {
+            break;
+          }
         }
       }
     }
