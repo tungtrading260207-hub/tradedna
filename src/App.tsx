@@ -153,7 +153,7 @@ interface MarketMonitorSnapshot {
     tf1h: TierSyncState;
     tf5m: TierSyncState;
   };
-  candleCoverage: Record<string, { d1: number; h1: number; m5: number; ready: boolean }>;
+  candleCoverage: Record<string, { d1: number; h1: number; m5: number; ready: boolean; rVol1h?: number | null }>;
 }
 
 interface TimeframeForecastSummary {
@@ -1602,6 +1602,7 @@ export default function App() {
                         <th className="py-2 pr-3 text-right">24h %</th>
                         <th className="py-2 pr-3 text-right">RS vs BTC</th>
                         <th className="py-2 pr-3 text-right">Vol 24h</th>
+                        <th className="py-2 pr-3 text-right">R-Vol 1H</th>
                         <th className="py-2 pr-3 text-right">OI (USD)</th>
                         <th className="py-2 pr-3 text-right">Funding</th>
                         <th className="py-2 pr-3 text-right">Mua CĐ 1H</th>
@@ -1614,6 +1615,11 @@ export default function App() {
                         .filter((a) => a.symbol.includes(searchSymbol.trim().toUpperCase()))
                         .map((asset) => {
                           const cov = market?.candleCoverage[asset.symbol];
+                          const rVol1h = cov?.rVol1h ?? null;
+                          const isLeader = (market?.filterResult?.sectors ?? []).some(
+                            (s) => s.leaderSymbol === asset.symbol
+                          );
+                          const isRsBreakout = !isLeader && Math.abs(asset.rsVsBtc24h) >= 1.5;
                           const taker = asset.takerBuyPct1h;
                           const live = livePrices[asset.symbol];
                           const curPrice = live?.p ?? asset.lastPrice;
@@ -1623,7 +1629,21 @@ export default function App() {
                               key={asset.symbol}
                               className="border-b border-border/40 bg-transparent hover:bg-muted/20"
                             >
-                              <td className="py-2 pr-3 font-mono font-bold text-primary">{asset.symbol}</td>
+                              <td className="py-2 pr-3 font-mono font-bold text-primary">
+                                <div className="flex items-center gap-1.5">
+                                  <span>{asset.symbol}</span>
+                                  {isLeader && (
+                                    <span className="rounded border border-amber-500/40 px-1 py-0.5 text-[9px] font-semibold text-amber-400">
+                                      KÉO NGÀNH
+                                    </span>
+                                  )}
+                                  {isRsBreakout && (cov?.h1 ?? 0) > 0 && (
+                                    <span className="rounded border border-sky-500/40 px-1 py-0.5 text-[9px] font-semibold text-sky-400">
+                                      RS
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
                               <td className="py-2 pr-3 text-[11px] text-muted-foreground">{asset.sector}</td>
                               <td className="py-2 pr-3 text-right font-mono text-foreground">
                                 {curPrice}
@@ -1650,6 +1670,19 @@ export default function App() {
                               </td>
                               <td className="py-2 pr-3 text-right font-mono text-foreground">
                                 {formatUsdCompact(asset.quoteVolume24h)}
+                              </td>
+                              <td
+                                className={`py-2 pr-3 text-right font-mono text-[11px] font-semibold ${
+                                  rVol1h === null
+                                    ? "text-muted-foreground"
+                                    : rVol1h >= 1.5
+                                    ? "text-amber-400 font-bold"
+                                    : rVol1h >= 1.0
+                                    ? "text-emerald-400"
+                                    : "text-muted-foreground"
+                                }`}
+                              >
+                                {rVol1h !== null ? `${rVol1h.toFixed(2)}x` : "—"}
                               </td>
                               <td className="py-2 pr-3 text-right font-mono text-muted-foreground">
                                 {asset.openInterestUsd ? formatUsdCompact(asset.openInterestUsd) : "—"}

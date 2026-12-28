@@ -110,7 +110,7 @@ export interface MarketMonitorSnapshot {
     tf1h: TierSyncState;
     tf5m: TierSyncState;
   };
-  candleCoverage: Record<string, { d1: number; h1: number; m5: number; ready: boolean }>;
+  candleCoverage: Record<string, { d1: number; h1: number; m5: number; ready: boolean; rVol1h?: number | null }>;
 }
 
 /**
@@ -393,7 +393,10 @@ export class FunnelScheduler {
   }
 
   getSnapshot(): MarketMonitorSnapshot {
-    const candleCoverage: Record<string, { d1: number; h1: number; m5: number; ready: boolean }> = {};
+    const candleCoverage: Record<
+      string,
+      { d1: number; h1: number; m5: number; ready: boolean; rVol1h?: number | null }
+    > = {};
 
     if (this.lastFilterResult) {
       for (const item of this.lastFilterResult.cleanAssets) {
@@ -411,6 +414,7 @@ export class FunnelScheduler {
           h1,
           m5,
           ready: d1 >= 180 && h1 >= 180 && m5 >= 150,
+          rVol1h: this.computeRVol1h(item.symbol),
         };
 
         // Gắn chỉ số Futures thực chiến mới nhất vào từng mã
@@ -433,6 +437,20 @@ export class FunnelScheduler {
       },
       candleCoverage,
     };
+  }
+
+  private computeRVol1h(symbol: string): number | null {
+    const rb1h = this.ringBuffers.get(`${symbol}:1h`);
+    if (!rb1h || rb1h.size < 27) return null;
+    const bars = rb1h.toArray().slice(-27);
+    const curVol = bars[bars.length - 1]?.volume ?? 0;
+    let sumPrev = 0;
+    for (let i = 0; i < bars.length - 1; i++) {
+      sumPrev += bars[i].volume;
+    }
+    const ma26 = sumPrev / 26;
+    if (ma26 <= 0) return null;
+    return Math.round((curVol / ma26) * 100) / 100;
   }
 
   private computeTakerBuyPct1h(symbol: string): number | null {
