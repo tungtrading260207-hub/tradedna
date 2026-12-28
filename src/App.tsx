@@ -1320,6 +1320,39 @@ export default function App() {
                       )}
                     </div>
                   )}
+
+                  {/* Hướng dẫn tạo API Key Binance chuẩn & an toàn */}
+                  <div className="mt-4 rounded-xl border border-border/80 bg-transparent p-3.5 text-[11px] leading-relaxed">
+                    <div className="mb-1.5 font-bold text-primary">
+                      Hướng dẫn tạo API Key Binance Futures chuẩn & an toàn (5 bước):
+                    </div>
+                    <ol className="list-decimal space-y-1 pl-4 text-muted-foreground">
+                      <li>
+                        Đăng nhập Binance → vào <strong className="text-foreground">Quản lý API (API Management)</strong> → bấm{" "}
+                        <strong className="text-foreground">Create API</strong> → chọn{" "}
+                        <strong className="text-sky-400">System generated (HMAC)</strong>.
+                      </li>
+                      <li>
+                        Đặt tên nhãn (VD: <code className="text-foreground">TradeDNA</code>), xác thực 2FA và{" "}
+                        <strong className="text-amber-400">lưu ngay API Key & Secret Key</strong> (Secret chỉ hiện 1 lần).
+                      </li>
+                      <li>
+                        Bấm <strong className="text-foreground">Edit restrictions</strong>: bật{" "}
+                        <strong className="text-emerald-400">Enable Reading</strong> (nếu chỉ soi số dư/đòn bẩy thật) và bật{" "}
+                        <strong className="text-emerald-400">Enable Futures</strong> (khi đánh LIVE).{" "}
+                        <strong className="text-rose-400">TUYỆT ĐỐI KHÔNG bật Withdrawals (Rút tiền).</strong>
+                      </li>
+                      <li>
+                        Mục <strong className="text-foreground">IP Access</strong>: nên gắn IP tĩnh (hoặc chọn{" "}
+                        <code className="text-foreground">Restrict access to trusted IPs</code> theo IP mạng hiện tại; nếu dùng IP động có thể chọn Unrestricted nhưng Binance yêu cầu gia hạn định kỳ đối với quyền Futures).
+                      </li>
+                      <li>
+                        Mở <strong className="text-foreground">Binance Futures → Cài đặt (Preferences) → Position Mode</strong> và chọn{" "}
+                        <strong className="text-sky-400">One-Way Mode (Một chiều)</strong>, sau đó dán Key vào trên → bấm{" "}
+                        <strong className="text-primary">Mã hóa & Lưu Khóa</strong>.
+                      </li>
+                    </ol>
+                  </div>
                 </div>
               </div>
             </div>

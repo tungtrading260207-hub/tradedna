@@ -421,6 +421,31 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
     };
   }
 
+  // 2E. Hướng dẫn tạo & lấy API Key Binance Futures an toàn
+  if (
+    !explicitSymbol &&
+    /(lay key|tao key|tao api|lay api|api key|api secret|one-way|one way|hedge mode|-2015|-1022|-1021)/.test(norm)
+  ) {
+    return {
+      intent: "BINANCE_API_KEY_GUIDE",
+      resolvedSymbol: null,
+      resolvedSector: null,
+      followUpSuggestions: [
+        "Vốn 500 đô thì cấu hình sao?",
+        "Hướng dẫn dùng Phân tích Mã đơn",
+        "Kèo nào ngon nhất lúc này?",
+      ],
+      text:
+        "🔑 **Hướng dẫn Tạo & Nạp API Key Binance Futures An Toàn (5 Bước):**\n" +
+        "1. Vào tài khoản Binance → **Quản lý API (API Management)** → **Create API** → chọn **System generated (HMAC)**.\n" +
+        "2. Đặt tên nhãn `TradeDNA`, xác nhận 2FA rồi **copy ngay `API Key` & `Secret Key`** *(Secret chỉ hiện 1 lần)*.\n" +
+        "3. Vào **Edit restrictions**: bật **Enable Reading** *(nếu chỉ muốn đọc số dư & trần đòn bẩy thật)* + bật **Enable Futures** *(khi sẵn sàng đánh LIVE)*. **TUYỆT ĐỐI TẮT Withdrawals (Rút tiền)**.\n" +
+        "4. Ở mục **IP Access**: gắn IP hiện tại để bảo mật cao nhất (hoặc chọn Unrestricted nếu mạng đổi IP liên tục).\n" +
+        "5. Vào **Binance Futures → Cài đặt → Position Mode**, chọn **One-Way Mode (1 chiều)**. Dán Key vào tab **Cấu hình & Két sắt API** → bấm **Mã hóa & Lưu Khóa** → hệ thống tự kiểm tra kết nối và báo ngay số dư thật + đòn bẩy thật của tài khoản anh.\n" +
+        "• *Mẹo xử lý lỗi nhanh:* `-2015` là sai API Key / sai IP / thiếu quyền Futures; `-1022` là sai Secret Key; `-1021` là đồng hồ Windows bị lệch giờ (cần Sync Time).",
+    };
+  }
+
   // 2D. Hướng dẫn riêng trang Phân tích Mã đơn & Biểu đồ TradingView
   if (
     !explicitSymbol &&
