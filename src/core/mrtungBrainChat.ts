@@ -134,6 +134,164 @@ function detectMentionedSymbol(normQuery: string, ctx: BrainFullContext): string
  * - Xưng hô thân thiện, sắc bén theo phong cách Lyly (Em / Anh).
  * - Đọc trực tiếp dữ liệu live của TradeDNA để giải đáp tức thì trong 0ms.
  */
+interface GlossaryEntry {
+  keys: string[];
+  term: string;
+  category: "Chỉ báo & Dự phóng" | "Quản trị Rủi ro & Lệnh" | "Sàn Binance & Kỹ thuật";
+  meaning: string;
+  usage: string;
+}
+
+const GLOSSARY_ENTRIES: GlossaryEntry[] = [
+  {
+    keys: ["chronofractal", "du phong 30 nen", "may du phong"],
+    term: "ChronoFractal (Mây Dự phóng 30 nến)",
+    category: "Chỉ báo & Dự phóng",
+    meaning: "Thuật toán tìm các mẫu hình giá giống nhau trong lịch sử để vẽ trước đường đi xác suất cao nhất cho 30 nến tiếp theo.",
+    usage: "Vùng mây vàng bên phải biểu đồ giúp anh biết giá sắp hướng lên hay xuống và đâu là đỉnh/đáy mục tiêu.",
+  },
+  {
+    keys: ["poc", "point of control"],
+    term: "POC (Point of Control)",
+    category: "Chỉ báo & Dự phóng",
+    meaning: "Mức giá có khối lượng giao dịch lớn nhất (nơi 'cá mập' và đám đông khớp lệnh nhiều nhất) trong vùng quan sát.",
+    usage: "POC hoạt động như nam châm hút giá hoặc tường cản cực mạnh. Giá nằm dưới POC dễ bị đè xuống, vượt trên POC dễ bứt phá.",
+  },
+  {
+    keys: ["basis26", "basis 26", "mtf144", "mtf 144", "mtf"],
+    term: "Basis 26 & MTF 144",
+    category: "Chỉ báo & Dự phóng",
+    meaning: "Basis 26 là trục xu hướng trung bình 26 nến hiện tại; MTF 144 (Multi-Timeframe) là trục xu hướng lớn khung 144 nến.",
+    usage: "Khi giá và Basis 26 nằm cùng phía với MTF 144 thì xu hướng rất bền, tránh đánh ngược trục MTF 144.",
+  },
+  {
+    keys: ["vwap", "do lech chuan", "2 sigma"],
+    term: "VWAP & Dải ±2σ",
+    category: "Chỉ báo & Dự phóng",
+    meaning: "VWAP là giá trung bình có trọng số theo khối lượng; ±2σ là hai biên co giãn trên/dưới quanh VWAP.",
+    usage: "Giá đi quá xa khỏi biên ±2σ thường có nhịp hồi kỹ thuật quay lại trục VWAP.",
+  },
+  {
+    keys: ["cvd", "true cvd", "phan ky cvd", "ca voi", "dau chan"],
+    term: "True CVD & Phân kỳ CVD",
+    category: "Chỉ báo & Dự phóng",
+    meaning: "Đo chênh lệch ròng giữa phe Mua chủ động và Bán chủ động (ai đang thực sự xuống tiền đẩy lệnh Market).",
+    usage: "Nếu giá tạo đỉnh cao mới nhưng CVD cắm xuống (Phân kỳ âm ▲▼) → dấu hiệu cá mập đang âm thầm xả hàng.",
+  },
+  {
+    keys: ["tachyon", "signal", "ema9", "radar"],
+    term: "Lực nén Tachyon, Signal (EMA9) & Radar",
+    category: "Chỉ báo & Dự phóng",
+    meaning: "Đo xung lực nén tích lũy của nến và khối lượng; Signal EMA9 là đường trung bình mượt hóa lực nén; Radar là vùng giá mục tiêu lực nén hướng tới.",
+    usage: "Cột Tachyon vượt lên trên đường Signal vàng báo hiệu lực đẩy mới đang bùng nổ.",
+  },
+  {
+    keys: ["golden_trigger", "waiting_pullback", "chase_blocked", "s-tier", "a-tier"],
+    term: "GOLDEN_TRIGGER / WAITING_PULLBACK / S-TIER",
+    category: "Chỉ báo & Dự phóng",
+    meaning: "GOLDEN_TRIGGER: Đủ 3 khung 1D-1H-5M + đúng điểm bóp cò (Vào Ngay). WAITING_PULLBACK: 1D/1H đẹp nhưng 5M chưa hồi về (Đặt Limit). S-TIER: Điểm >= 80.",
+    usage: "Full-Auto chỉ tự vào lệnh khi đạt GOLDEN_TRIGGER hạng S-TIER hoặc A-TIER.",
+  },
+  {
+    keys: ["regime shield", "regime"],
+    term: "Regime Shield (Lá chắn Chế độ Thị trường)",
+    category: "Chỉ báo & Dự phóng",
+    meaning: "Bộ lọc phát hiện thị trường toàn sàn đang đi ngang nhiễu loạn (BTC không có xu hướng rõ hoặc >75% mã NEUTRAL).",
+    usage: "Khi bật Regime Shield, Full-Auto chủ động đứng ngoài để bảo vệ tiền mặt, tránh bị quét SL hai đầu.",
+  },
+  {
+    keys: ["funding", "funding rate", "short squeeze", "bull trap", "bear trap"],
+    term: "Funding Rate & Bẫy Thanh khoản (Bull/Bear Trap)",
+    category: "Chỉ báo & Dự phóng",
+    meaning: "Funding là phí trả định kỳ mỗi 8h giữa phe Long và Short. Khi Funding quá âm/dương nghĩa là đám đông đang dồn 1 phía, dễ bị quét râu (Trap / Squeeze).",
+    usage: "AI cảnh báo FUNDING_TRAP_RISK để anh biết không FOMO quá lớn khi đám đông đang nghiêng 1 chiều.",
+  },
+  {
+    keys: ["rs", "relative strength"],
+    term: "RS (Relative Strength vs BTC)",
+    category: "Chỉ báo & Dự phóng",
+    meaning: "Đo xem đồng coin đó đang khỏe hơn hay yếu hơn Bitcoin trong 24h qua.",
+    usage: "Đánh Long ưu tiên mã có RS dương (khỏe hơn BTC); đánh Short ưu tiên mã có RS âm (yếu hơn BTC).",
+  },
+  {
+    keys: ["entry", "sl", "stop loss", "tp", "tp1", "tp2", "tp3", "take profit"],
+    term: "Entry / SL (Stop Loss) / TP (Take Profit)",
+    category: "Quản trị Rủi ro & Lệnh",
+    meaning: "Entry: Giá vào lệnh. SL: Mức giá cắt lỗ bắt buộc để khóa rủi ro. TP1/TP2/TP3: Các mốc giá chốt lời mục tiêu.",
+    usage: "Mọi lệnh của TradeDNA đều tính khối lượng dựa trên khoảng cách từ Entry tới SL.",
+  },
+  {
+    keys: ["r:r", "rr", "risk reward", "ty le rr"],
+    term: "R:R (Risk : Reward)",
+    category: "Quản trị Rủi ro & Lệnh",
+    meaning: "Tỷ lệ giữa số tiền chấp nhận mất nếu sai (1R) và số tiền dự kiến lãi nếu đúng (VD: 1:2 nghĩa là rủi ro 1 đồng để kiếm 2 đồng).",
+    usage: "Hệ thống mặc định chỉ lọc các kèo có R:R >= 1:1.5.",
+  },
+  {
+    keys: ["liq", "liquidation", "thanh ly"],
+    term: "Liq (Liquidation Price — Giá Thanh lý)",
+    category: "Quản trị Rủi ro & Lệnh",
+    meaning: "Mức giá mà nếu thị trường chạm tới, sàn Binance sẽ tự động đóng cưỡng bức và mất toàn bộ tiền ký quỹ lệnh đó.",
+    usage: "Hệ thống luôn tính đòn bẩy sao cho SL nằm an toàn trước mốc Liq tối thiểu 1.5% để không bao giờ bị cháy lệnh.",
+  },
+  {
+    keys: ["margin", "ky quy", "notional", "quy mo", "leverage", "don bay"],
+    term: "Quy mô lệnh (Notional) / Ký quỹ (Margin) / Đòn bẩy (Leverage)",
+    category: "Quản trị Rủi ro & Lệnh",
+    meaning: "Quy mô = Số lượng × Giá (VD: $1,000). Đòn bẩy 10x nghĩa là anh chỉ cần bỏ ra Ký quỹ = $1,000 / 10 = $100 để đánh vị thế $1,000.",
+    usage: "Đòn bẩy càng cao thì Ký quỹ bỏ ra càng ít nhưng giá Thanh lý (Liq) càng gần.",
+  },
+  {
+    keys: ["market", "limit"],
+    term: "Lệnh MARKET vs LIMIT",
+    category: "Quản trị Rủi ro & Lệnh",
+    meaning: "MARKET là khớp ngay lập tức ở giá thị trường (phí Taker ~0.05%). LIMIT là đặt chờ sẵn tại mức giá đẹp hơn (phí Maker ~0.02%).",
+    usage: "Full-Auto dùng MARKET khi chạm GOLDEN_TRIGGER; đặt tay hoặc WAITING_PULLBACK dùng LIMIT.",
+  },
+  {
+    keys: ["isolated", "cross"],
+    term: "ISOLATED vs CROSS",
+    category: "Quản trị Rủi ro & Lệnh",
+    meaning: "ISOLATED (Cô lập): Lệnh nào chỉ chịu trách nhiệm trên tiền ký quỹ của lệnh đó. CROSS (Chéo): Dùng toàn bộ ví gồng lỗ cho 1 lệnh.",
+    usage: "TradeDNA bắt buộc ép sang ISOLATED trước mọi lệnh LIVE để không bao giờ bị cháy lan cả ví.",
+  },
+  {
+    keys: ["one-way", "one way", "hedge mode", "hedge"],
+    term: "One-Way Mode vs Hedge Mode",
+    category: "Sàn Binance & Kỹ thuật",
+    meaning: "One-Way (1 chiều): Mỗi mã chỉ giữ Long hoặc Short tại 1 thời điểm. Hedge (2 chiều): Cho phép giữ cả Long và Short cùng lúc trên 1 mã.",
+    usage: "TradeDNA yêu cầu bật One-Way Mode trên Binance để đồng bộ SL/TP chính xác 100%.",
+  },
+  {
+    keys: ["kill-switch", "kill switch", "drawdown"],
+    term: "Kill-Switch & Drawdown ngày",
+    category: "Quản trị Rủi ro & Lệnh",
+    meaning: "Drawdown là % sụt giảm tài khoản trong ngày. Kill-Switch là cầu dao tự ngắt: nếu lỗ ngày chạm trần (VD: 6%), hệ thống khóa toàn bộ lệnh mới đến hết ngày.",
+    usage: "Giúp nhà đầu tư giữ kỷ luật thép, tránh tâm lý 'gỡ gạc' khi gặp ngày thị trường xấu.",
+  },
+  {
+    keys: ["cooldown", "entry drift", "drift"],
+    term: "Cooldown 6h & Entry Drift",
+    category: "Quản trị Rủi ro & Lệnh",
+    meaning: "Cooldown 6h: Sau khi 1 mã vừa cắt lỗ, nghỉ 6 giờ không vào lại chính mã đó. Entry Drift: Độ lệch % giữa giá hiện tại và điểm Entry dự phóng.",
+    usage: "Tránh 'trả thù' thị trường trên cùng 1 mã vừa thua và tránh đuổi giá (FOMO) khi giá đã chạy quá xa.",
+  },
+  {
+    keys: ["min_notional", "min notional", "maxqty", "stepsize", "ticksize"],
+    term: "MIN_NOTIONAL / maxQty / stepSize",
+    category: "Sàn Binance & Kỹ thuật",
+    meaning: "Quy chuẩn bắt buộc của sàn Binance cho từng mã: Giá trị tối thiểu ($5–$100), trần khối lượng tối đa (maxQty) và bước nhảy làm tròn (stepSize).",
+    usage: "TradeDNA tự động đọc toàn bộ thông số này từ sàn đang kết nối để kẹp khối lượng hợp lệ, tránh lỗi từ chối lệnh.",
+  },
+  {
+    keys: ["paper", "live", "testnet", "dpapi", "sqlite", "wal", "websocket", "algo order", "algo"],
+    term: "PAPER / LIVE / Testnet / DPAPI / Algo Order",
+    category: "Sàn Binance & Kỹ thuật",
+    meaning: "PAPER: Giả lập an toàn trên máy. Testnet/Demo: Đánh tiền ảo lên máy chủ Binance Demo. LIVE: Tiền thật. DPAPI: Két sắt mã hóa API Key theo phần cứng Windows. Algo Order: Chuẩn API mới của Binance cho lệnh SL/TP.",
+    usage: "Luôn thử PAPER → Binance Demo trước khi bật LIVE tiền thật.",
+  },
+];
+
 function buildLiveDiagnosticSummary(ctx: BrainFullContext): string {
   const ex = ctx.execution;
   const goldenCount = ctx.forecastItems.filter((i) => i.triggerState === "GOLDEN_TRIGGER").length;
@@ -192,11 +350,15 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
   }
 
   const explicitSymbol = detectMentionedSymbol(norm, ctx);
+  const isGlossaryQuery =
+    !explicitSymbol &&
+    /(tu dien|thuat ngu|tieng anh|giai nghia|la gi|la sao|nghia la|co nghia|khai niem)/.test(norm);
   const isSystemOrTroubleshoot =
     !explicitSymbol &&
-    /(tai sao.*(tien|vi|bi tru|khong thay|khong vao|khong dat|loi|bao tri|he thong)|mat tien|hut tien|lech so du|khong khop|treo 35s|websocket|ws-fapi|-4005|-4120|-2015|-2008|-4048|-4061|bao tri|sua loi|tat cuong buc|mat dien|tat app|lay key|tao key|tao api|api key|huong dan|phan tich ma|tradingview|bat dau|nguoi moi|toi uu nhat|van hanh|van khong duoc|van loi|truong hop [1-4]|so [1-4]|buoc [1-5])/.test(
-      norm
-    );
+    (isGlossaryQuery ||
+      /(tai sao.*(tien|vi|bi tru|khong thay|khong vao|khong dat|loi|bao tri|he thong)|mat tien|hut tien|lech so du|khong khop|treo 35s|websocket|ws-fapi|-4005|-4120|-2015|-2008|-4048|-4061|bao tri|sua loi|tat cuong buc|mat dien|tat app|lay key|tao key|tao api|api key|huong dan|phan tich ma|tradingview|bat dau|nguoi moi|toi uu nhat|van hanh|van khong duoc|van loi|truong hop [1-4]|so [1-4]|buoc [1-5])/.test(
+        norm
+      ));
   const isDeepDive =
     !explicitSymbol &&
     !isSystemOrTroubleshoot &&
@@ -459,6 +621,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
   // 2C. Hướng dẫn về Tắt cưỡng bức App, Mất điện & Đồng bộ lệnh từ sàn Binance
   if (
     !explicitSymbol &&
+    !isGlossaryQuery &&
     /(tat cuong buc|tat dot ngot|mat dien|tat app|dong bo lenh|lenh ngoai san|dien thoai|adopt|reconcile)/.test(norm)
   ) {
     return {
@@ -484,6 +647,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
   // 2D. Hướng dẫn tạo & lấy API Key Binance Futures an toàn & Testnet / Demo Trading (Cầm tay chỉ việc)
   if (
     !explicitSymbol &&
+    !isGlossaryQuery &&
     /(lay key|tao key|tao api|lay api|api key|api secret|ket sat|one-way|one way|hedge mode|testnet|demo|thu nghiem|lien ket san|-2008|-2015|-1022|-1021|-4048|-4061)/.test(
       norm
     )
@@ -517,6 +681,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
   // 2E. Hướng dẫn riêng trang Phân tích Mã đơn & Biểu đồ TradingView
   if (
     !explicitSymbol &&
+    !isGlossaryQuery &&
     /(ma don|phan tich ma|4 bieu do|chronof|tachyon|cvd|phan ky|signal|tradingview|trading view|bollinger|rsi|net ve|giu net ve|perp|spot|hieu nang|quy trinh|tan dung)/.test(
       norm
     )
@@ -627,6 +792,57 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
           "• **Nạp đúng rồi muốn kiểm tra:** Bấm nút **Kiểm tra kết nối** ngay cạnh nút Lưu để xem tổng ví & trần đòn bẩy thật hiện lên màu xanh là thành công 100%.",
       };
     }
+  }
+
+  // 2F-2. Từ điển Thuật ngữ Kỹ thuật & Tài chính (Giải thích dễ hiểu cho người mới)
+  if (!explicitSymbol && isGlossaryQuery) {
+    const matched = GLOSSARY_ENTRIES.filter((entry) => entry.keys.some((k) => norm.includes(k)));
+    if (matched.length > 0 && matched.length <= 4) {
+      const blocks = matched.map(
+        (m) =>
+          `• **${m.term}** *(${m.category})*\n` +
+          `  - *Nghĩa đơn giản:* ${m.meaning}\n` +
+          `  - *Ứng dụng trong TradeDNA:* ${m.usage}`
+      );
+      return {
+        intent: "GLOSSARY_GUIDE",
+        resolvedSymbol: null,
+        resolvedSector: null,
+        followUpSuggestions: [
+          "Xem toàn bộ Từ điển Thuật ngữ",
+          "Bắt đầu từ đâu cho người mới?",
+          "Cách tạo API Key & Test Demo?",
+        ],
+        text:
+          `📖 **Giải thích Thuật ngữ cho anh:**\n\n${blocks.join("\n\n")}\n\n` +
+          "*Còn từ tiếng Anh nào trên màn hình anh chưa rõ, cứ gõ thẳng tên từ đó (VD: 'POC là gì', 'Tachyon là gì', 'Liq là gì') để em giải thích ngay ạ!*",
+      };
+    }
+
+    const byCat = (cat: GlossaryEntry["category"]) =>
+      GLOSSARY_ENTRIES.filter((e) => e.category === cat)
+        .map((e) => `  • **${e.term}**: ${e.meaning}`)
+        .join("\n");
+
+    return {
+      intent: "GLOSSARY_GUIDE",
+      resolvedSymbol: null,
+      resolvedSector: null,
+      followUpSuggestions: [
+        "POC và CVD là gì?",
+        "Kill-Switch và Liq là gì?",
+        "Bắt đầu từ đâu cho người mới?",
+      ],
+      text:
+        "📖 **Từ Điển Thuật Ngữ TradeDNA (Giải thích bằng Tiếng Việt dễ hiểu):**\n\n" +
+        "**1. Chỉ báo & Dự phóng:**\n" +
+        byCat("Chỉ báo & Dự phóng") +
+        "\n\n**2. Quản trị Rủi ro & Đặt lệnh:**\n" +
+        byCat("Quản trị Rủi ro & Lệnh") +
+        "\n\n**3. Sàn Binance & Kỹ thuật:**\n" +
+        byCat("Sàn Binance & Kỹ thuật") +
+        "\n\n*Anh muốn hiểu sâu và cách dùng thực tế từ nào, chỉ cần gõ: \"<Tên từ> là gì?\" (VD: \"Funding là gì?\" hoặc \"ChronoFractal là gì?\").*",
+    };
   }
 
   // 2F-1. Lộ trình cho Người mới & Cách vận hành hệ thống tối ưu nhất

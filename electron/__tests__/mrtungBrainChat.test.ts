@@ -134,5 +134,15 @@ describe("MrTung Brain Chat Local", () => {
     expect(onboardRes.intent).toBe("ONBOARDING_AND_OPTIMAL_WORKFLOW");
     expect(onboardRes.text).toContain("Bước 1");
     expect(onboardRes.text).toContain("Bước 4");
+
+    const termRes = askMrTungBrain("POC và CVD là gì?", sampleCtx);
+    expect(termRes.intent).toBe("GLOSSARY_GUIDE");
+    expect(termRes.text).toContain("Point of Control");
+    expect(termRes.text).toContain("True CVD");
+
+    const fullDictRes = askMrTungBrain("Xem toàn bộ từ điển thuật ngữ tiếng Anh", sampleCtx);
+    expect(fullDictRes.intent).toBe("GLOSSARY_GUIDE");
+    expect(fullDictRes.text).toContain("Chỉ báo & Dự phóng");
+    expect(fullDictRes.text).toContain("Kill-Switch");
   });
 });
