@@ -143,6 +143,12 @@ describe("MrTung Brain Chat Local", () => {
     const fullDictRes = askMrTungBrain("Xem toàn bộ từ điển thuật ngữ tiếng Anh", sampleCtx);
     expect(fullDictRes.intent).toBe("GLOSSARY_GUIDE");
     expect(fullDictRes.text).toContain("Chỉ báo & Dự phóng");
+    expect(fullDictRes.text).toContain("Vận hành Hệ thống");
     expect(fullDictRes.text).toContain("Kill-Switch");
+    expect(fullDictRes.text).toContain("Reconcile");
+
+    const opsTermRes = askMrTungBrain("Reconcile và Full-Auto là gì?", sampleCtx);
+    expect(opsTermRes.intent).toBe("GLOSSARY_GUIDE");
+    expect(opsTermRes.text).toContain("Vận hành Hệ thống");
   });
 });

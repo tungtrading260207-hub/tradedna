@@ -137,7 +137,7 @@ function detectMentionedSymbol(normQuery: string, ctx: BrainFullContext): string
 interface GlossaryEntry {
   keys: string[];
   term: string;
-  category: "Chỉ báo & Dự phóng" | "Quản trị Rủi ro & Lệnh" | "Sàn Binance & Kỹ thuật";
+  category: "Chỉ báo & Dự phóng" | "Quản trị Rủi ro & Lệnh" | "Sàn Binance & Kỹ thuật" | "Vận hành Hệ thống";
   meaning: string;
   usage: string;
 }
@@ -284,11 +284,67 @@ const GLOSSARY_ENTRIES: GlossaryEntry[] = [
     usage: "TradeDNA tự động đọc toàn bộ thông số này từ sàn đang kết nối để kẹp khối lượng hợp lệ, tránh lỗi từ chối lệnh.",
   },
   {
-    keys: ["paper", "live", "testnet", "dpapi", "sqlite", "wal", "websocket", "algo order", "algo"],
+    keys: ["paper", "live", "testnet", "dpapi", "algo order", "algo"],
     term: "PAPER / LIVE / Testnet / DPAPI / Algo Order",
     category: "Sàn Binance & Kỹ thuật",
     meaning: "PAPER: Giả lập an toàn trên máy. Testnet/Demo: Đánh tiền ảo lên máy chủ Binance Demo. LIVE: Tiền thật. DPAPI: Két sắt mã hóa API Key theo phần cứng Windows. Algo Order: Chuẩn API mới của Binance cho lệnh SL/TP.",
     usage: "Luôn thử PAPER → Binance Demo trước khi bật LIVE tiền thật.",
+  },
+  {
+    keys: ["full auto", "full-auto", "semi auto", "semi-auto", "tu dong", "ban tu dong"],
+    term: "Full-Auto vs Semi-Auto",
+    category: "Vận hành Hệ thống",
+    meaning: "Full-Auto: Bot tự động quét 24/7, tự bóp cò vào lệnh khi gặp GOLDEN_TRIGGER và tự quản trị đóng/chốt lời. Semi-Auto: Bot chỉ báo kèo để anh tự bấm tay, nhưng vẫn canh SL/TP cho lệnh đã mở.",
+    usage: "Người mới nên bật Full-Auto ở PAPER/Demo trước; khi quen rồi mới bật Full-Auto ở LIVE.",
+  },
+  {
+    keys: ["active", "pending", "closed", "cancelled", "trang thai lenh"],
+    term: "ACTIVE / PENDING / CLOSED / CANCELLED",
+    category: "Vận hành Hệ thống",
+    meaning: "ACTIVE: Lệnh đã khớp và đang chạy. PENDING: Lệnh LIMIT đang chờ khớp giá. CLOSED: Lệnh đã đóng và chốt lãi/lỗ. CANCELLED: Lệnh chờ đã hủy trước khi khớp (không mất tiền).",
+    usage: "Theo dõi ACTIVE/PENDING ở bảng trên và kiểm tra lịch sử CLOSED/CANCELLED ở bảng dưới tab Lệnh & Quản trị Rủi ro.",
+  },
+  {
+    keys: ["roe", "pnl", "net pnl", "unrealized", "realized"],
+    term: "Net PnL & ROE (%)",
+    category: "Vận hành Hệ thống",
+    meaning: "PnL là số tiền lãi/lỗ tính bằng USD (Net PnL đã trừ phí sàn). ROE (%) là tỷ suất lợi nhuận tính trên số tiền Ký quỹ (Margin) bỏ ra cho lệnh đó.",
+    usage: "VD: Bỏ $100 ký quỹ, lãi $25 thì Net PnL = +$25 và ROE = +25%.",
+  },
+  {
+    keys: ["perp", "spot", "perpetual"],
+    term: "Perp (.P) vs Spot",
+    category: "Vận hành Hệ thống",
+    meaning: "Perp (Perpetual Futures): Hợp đồng tương lai vĩnh cửu, cho phép đánh 2 chiều Long/Short và dùng đòn bẩy. Spot: Giao ngay, chỉ mua giá lên 1 chiều.",
+    usage: "Động cơ TradeDNA giao dịch chuẩn Perp USDT-M; trang TradingView có nút chuyển nhanh giữa Perp (.P) và Spot.",
+  },
+  {
+    keys: ["reconcile", "reconcilelivestate", "adopt", "doi soat"],
+    term: "Reconcile & Adopt (Đối soát 2 chiều)",
+    category: "Vận hành Hệ thống",
+    meaning: "Cơ chế tự động quét sàn Binance mỗi vài giây để đồng bộ 2 chiều: nếu anh đặt/đóng lệnh từ điện thoại, App tự 'nhận nuôi' (Adopt) hoặc cập nhật trạng thái khớp 100% với sàn.",
+    usage: "Đảm bảo App và sàn Binance luôn khớp nhau tuyệt đối kể cả khi tắt app đột ngột hoặc mất điện.",
+  },
+  {
+    keys: ["forecast_flip_exit", "forecast_flat_profit_exit", "thoat som", "het song"],
+    term: "FORECAST_FLIP_EXIT & FORECAST_FLAT_PROFIT_EXIT",
+    category: "Vận hành Hệ thống",
+    meaning: "Lý do đóng lệnh sớm thông minh: FLIP_EXIT khi dự phóng đa khung đảo chiều ngược pha liên tiếp; FLAT_PROFIT_EXIT khi lệnh đã lãi >= 0.35R và dự phóng báo hết sóng đi ngang.",
+    usage: "Giúp bảo toàn lợi nhuận hoặc cắt lỗ sớm trước khi giá quay ngược cắn tới SL cứng.",
+  },
+  {
+    keys: ["circuit breaker", "cau dao", "system tray", "khay he thong", "uptime"],
+    term: "Circuit Breaker & System Tray (Chạy ngầm 24/7)",
+    category: "Vận hành Hệ thống",
+    meaning: "Circuit Breaker: Cầu dao tự ngắt tạm thời khi API sàn lỗi liên tiếp để bảo vệ máy. System Tray: Bấm dấu X chỉ thu nhỏ app xuống khay hệ thống góc phải Windows để bot tiếp tục chạy 24/7.",
+    usage: "Muốn thoát hẳn app, chuột phải icon TradeDNA ở góc dưới phải Windows → chọn Thoát.",
+  },
+  {
+    keys: ["sqlite", "wal", "ringbuffer", "bo nho dem"],
+    term: "SQLite WAL & RingBuffer",
+    category: "Vận hành Hệ thống",
+    meaning: "SQLite WAL: Kho lưu trữ cục bộ an toàn giúp không mất lịch sử lệnh khi mất điện đột ngột. RingBuffer: Bộ nhớ đệm vòng tròn trên RAM giúp tính chỉ báo siêu nhanh mà không bị phình RAM.",
+    usage: "Giữ máy chạy mượt 24/7 với mức RAM thấp (~150–250 MB) và bảo toàn dữ liệu tuyệt đối.",
   },
 ];
 
@@ -841,7 +897,9 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
         byCat("Quản trị Rủi ro & Lệnh") +
         "\n\n**3. Sàn Binance & Kỹ thuật:**\n" +
         byCat("Sàn Binance & Kỹ thuật") +
-        "\n\n*Anh muốn hiểu sâu và cách dùng thực tế từ nào, chỉ cần gõ: \"<Tên từ> là gì?\" (VD: \"Funding là gì?\" hoặc \"ChronoFractal là gì?\").*",
+        "\n\n**4. Vận hành Hệ thống:**\n" +
+        byCat("Vận hành Hệ thống") +
+        "\n\n*Anh muốn hiểu sâu và cách dùng thực tế từ nào, chỉ cần gõ: \"<Tên từ> là gì?\" (VD: \"Funding là gì?\" hoặc \"Reconcile là gì?\").*",
     };
   }
 
