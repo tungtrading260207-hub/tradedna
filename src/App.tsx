@@ -1198,12 +1198,49 @@ export default function App() {
                   );
                 })()}
 
-                <button
-                  onClick={() => void handleSaveConfig()}
-                  className="mt-5 w-full rounded-lg bg-gradient-gold py-2.5 text-xs font-bold text-primary-foreground shadow-gold transition hover:opacity-95"
-                >
-                  Lưu Cấu Hình Vốn & Bộ Lọc
-                </button>
+                <div className="mt-5 flex flex-wrap gap-2.5">
+                  <button
+                    onClick={() => void handleSaveConfig()}
+                    className="flex-1 rounded-lg bg-gradient-gold py-2.5 text-xs font-bold text-primary-foreground shadow-gold transition hover:opacity-95"
+                  >
+                    Lưu Cấu Hình Vốn & Bộ Lọc
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (
+                        !window.confirm(
+                          "Khôi phục toàn bộ thông số Quản trị Vốn & Bộ lọc về Mặc định chuẩn (Risk 2%, Tối đa 4 lệnh, Kill-Switch 6%, Vol 24h 15M, Xác suất 65%, R:R 1.5, Trần vốn 0, Chế độ PAPER, Tắt Auto)?"
+                        )
+                      ) {
+                        return;
+                      }
+                      const defCfg: EngineConfig = {
+                        riskPct: 2,
+                        maxOpenPositions: 4,
+                        dailyMaxDrawdownPct: 6,
+                        executionMode: "PAPER",
+                        autoTradeEnabled: false,
+                        minQuoteVolume24hUsdt: 15_000_000,
+                        minForecastProbability: 65,
+                        minRiskRewardRatio: 1.5,
+                        maxEntryDriftPct: 1.2,
+                        maxRiskCapitalUsdt: 0,
+                      };
+                      setDraftConfig(defCfg);
+                      void window.desktopApi?.saveConfig(defCfg).then((saved) => {
+                        if (saved) setConfig(saved);
+                        setNotice({
+                          type: "ok",
+                          text: "Đã khôi phục toàn bộ cấu hình về Mặc định chuẩn ban đầu.",
+                        });
+                      });
+                    }}
+                    className="rounded-lg border border-border bg-transparent px-4 py-2.5 text-xs font-semibold text-muted-foreground transition hover:border-amber-400 hover:text-amber-400"
+                  >
+                    Khôi phục Mặc định
+                  </button>
+                </div>
               </div>
 
               {/* Két sắt DPAPI Binance API */}

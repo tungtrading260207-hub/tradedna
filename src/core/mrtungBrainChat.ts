@@ -490,7 +490,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
   // 2C. Hỏi hướng dẫn sử dụng, kết nối LIVE, Két sắt API, chuyển máy khác, Khóa trần, Biểu đồ, Tắt app
   if (
     !explicitSymbol &&
-    /(huong dan|su dung|cach dung|ket noi|api|live|paper|may khac|khoa tran|lam moi|dong tat ca|bieu do|duong net dut|tat han|khay he thong)/.test(
+    /(huong dan|su dung|cach dung|ket noi|api|live|paper|may khac|khoa tran|lam moi|dong tat ca|bieu do|duong net dut|tat han|khay he thong|khoi phuc|mac dinh|reset cau hinh|isolated|cross)/.test(
       norm
     )
   ) {
@@ -508,8 +508,9 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
         "1. **Nạp vốn thực (LIVE) & Mang sang máy khác:** Sang tab **Cấu hình & Két sắt API** → nhập `API Key` & `API Secret` vào Két sắt DPAPI bên phải → bấm **Mã hóa & Lưu Khóa** → bật **One-Way Mode** trên Binance Futures → đổi Chế độ sang **LIVE** → Lưu. Hệ thống **tự đọc tổng ví & số dư khả dụng thật trên sàn Binance**, không cần nhập tay vốn. *(Khi sang máy mới cần nhập lại API Key vì khóa mã hóa theo phần cứng).* \n" +
         "2. **Đổi vốn giả lập (PAPER):** Ở tab **Lệnh & Quản trị Rủi ro**, bấm nút **Đặt vốn Paper** trên thẻ Số dư để chọn `$200`, `$500`, `$1,000` hoặc nhập số bất kỳ.\n" +
         "3. **Khóa trần Vốn tính Risk (`Trần vốn tính Risk`):** Nhập mức vốn trần (VD: `500`) để khi tài khoản lãi lên `$1,000`, bot vẫn chỉ tính Risk trên `$500`, bảo toàn phần lãi dư ra.\n" +
-        "4. **Soi chuyên sâu & Kẻ vẽ:** Dùng tab **Phân tích Mã đơn** để soi 4 biểu đồ Quant + đặt lệnh tay chuẩn xác (tới `150x` cho BTC), hoặc tab **Biểu đồ TradingView** (`BB + VOL + RSI`, giữ nguyên nét vẽ khi chuyển tab).\n" +
-        "5. **Thoát hẳn app 24/7:** Bấm dấu `X` chỉ thu nhỏ app xuống khay hệ thống để bot tiếp tục chạy ngầm; muốn tắt hẳn hãy chuột phải vào icon TradeDNA ở góc dưới bên phải Windows → chọn **Thoát**.",
+        "4. **Tự động ép `ISOLATED` & Khôi phục Mặc định:** Trước mọi lệnh `LIVE`, hệ thống tự động chuyển mã đó sang **`ISOLATED`** (an toàn từng lệnh, không cháy lan ví). Nếu lỡ chỉnh sai thông số, vào tab **Cấu hình & Két sắt API** bấm nút **Khôi phục Mặc định** để đưa toàn bộ về chuẩn ban đầu.\n" +
+        "5. **Soi chuyên sâu & Kẻ vẽ:** Dùng tab **Phân tích Mã đơn** để soi 4 biểu đồ Quant + đặt lệnh tay chuẩn xác (tới `150x` cho BTC), hoặc tab **Biểu đồ TradingView** (`BB + VOL + RSI`, giữ nguyên nét vẽ khi chuyển tab).\n" +
+        "6. **Thoát hẳn app 24/7:** Bấm dấu `X` chỉ thu nhỏ app xuống khay hệ thống để bot tiếp tục chạy ngầm; muốn tắt hẳn hãy chuột phải vào icon TradeDNA ở góc dưới bên phải Windows → chọn **Thoát**.",
     };
   }
 

@@ -267,6 +267,11 @@ export class BinanceTradeClient {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("-4048")) {
+        throw new Error(
+          `Mã ${symbol} hiện đang có vị thế hoặc lệnh chờ ở chế độ Cross trên sàn Binance nên không thể chuyển sang ISOLATED (Lỗi -4048). Vui lòng đóng vị thế/lệnh cũ đó trên sàn trước.`
+        );
+      }
       if (!msg.includes("-4046")) {
         throw err;
       }
