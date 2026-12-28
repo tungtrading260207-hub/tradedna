@@ -1134,4 +1134,154 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
       globalThis.fetch = origFetch;
     }
   });
+
+  it("Khóa placingSymbols chống Adopt trùng trong lúc đặt lệnh & tự dọn bản ghi trùng trong reconcileLiveState", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tradedna-dedup-"));
+    tempDirs.push(tmpDir);
+    const db = new LocalDatabase(path.join(tmpDir, "test.sqlite"));
+    try {
+      const mockTradeClient = {
+        fetchUsdtBalanceDetails: async () => ({ walletBalance: 5000, availableBalance: 4500 }),
+        fetchIsHedgeMode: async () => false,
+        ensureIsolatedAndLeverage: async () => {},
+        fetchOpenOrders: async () => [],
+        fetchOpenPositionsRisk: async () => [
+          {
+            symbol: "BIGTIMEUSDT",
+            positionAmt: -1000,
+            entryPrice: 0.0044,
+            markPrice: 0.0044,
+            unRealizedProfit: 0,
+            leverage: 20,
+            liquidationPrice: 0.0046,
+          },
+        ],
+        placeOrderWithSlTp: async (_creds: unknown, req: { symbol: string; entryPrice: number; qty: number }) => {
+          // Giả lập reconcileLiveState chạy xen vào đúng lúc placeOrder đang đợi gắn SL/TP
+          await engine.reconcileLiveState(liveCfg);
+          return { exchangeOrderId: "555", filledPrice: req.entryPrice, filledQty: req.qty };
+        },
+      } as unknown as import("../execution/binanceTradeClient").BinanceTradeClient;
+
+      const engine = new ExecutionEngine(
+        db,
+        new CircuitBreaker({ name: "dedup-test", failureThreshold: 5, cooldownMs: 10_000 }),
+        mockTradeClient
+      );
+      const liveCfg = { ...DEFAULT_ENGINE_CONFIG, executionMode: "LIVE" as const };
+      engine.setCredentials({ apiKey: "k", apiSecret: "s", testnet: true });
+      await engine.refreshLiveBalanceIfNeeded(liveCfg);
+
+      await engine.placeOrder(
+        {
+          symbol: "BIGTIMEUSDT",
+          sector: "GAMEFI",
+          side: "SHORT",
+          entryPrice: 0.0044,
+          slPrice: 0.0046,
+          tpPrice: 0.004,
+          leverage: 20,
+          orderType: "MARKET",
+        },
+        liveCfg
+      );
+
+      // Không được phép đẻ ra bản ghi TDNA_EX_ trùng lặp khi đang placeOrder
+      expect(db.getOrders(10).filter((o) => o.symbol === "BIGTIMEUSDT" && o.status === "ACTIVE")).toHaveLength(1);
+
+      // Giả lập trong DB đã lỡ có 1 bản ghi TDNA_EX_ trùng -> reconcileLiveState phải tự dọn sạch còn 1
+      db.upsertOrder({
+        clientOrderId: "TDNA_EX_BIGTIMEUSDT_999",
+        exchangeOrderId: null,
+        symbol: "BIGTIMEUSDT",
+        side: "SHORT",
+        mode: "LIVE",
+        status: "ACTIVE",
+        entryPrice: 0.0044,
+        slPrice: 0,
+        tpPrice: 0,
+        qty: 1000,
+        leverage: 20,
+        riskPct: 4,
+        pnl: 0,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        metaJson: JSON.stringify({ reason: "Adopt thừa" }),
+      });
+
+      await engine.reconcileLiveState(liveCfg);
+      const activeAfter = db.getOrders(10).filter((o) => o.symbol === "BIGTIMEUSDT" && o.status === "ACTIVE");
+      expect(activeAfter).toHaveLength(1);
+      expect(activeAfter[0].clientOrderId.startsWith("TDNA_EX_")).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("closeOrCancelOrder (LIVE) xác thực vị thế trên sàn đã đóng sạch — giữ nguyên ACTIVE nếu sàn vẫn còn vị thế", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tradedna-closeverify-"));
+    tempDirs.push(tmpDir);
+    const db = new LocalDatabase(path.join(tmpDir, "test.sqlite"));
+    try {
+      let closeCalls = 0;
+      const mockTradeClient = {
+        fetchUsdtBalanceDetails: async () => ({ walletBalance: 5000, availableBalance: 5000 }),
+        fetchIsHedgeMode: async () => false,
+        ensureIsolatedAndLeverage: async () => {},
+        placeOrderWithSlTp: async (_creds: unknown, req: { entryPrice: number; qty: number }) => ({
+          exchangeOrderId: "666",
+          filledPrice: req.entryPrice,
+          filledQty: req.qty,
+        }),
+        closePositionMarket: async () => {
+          closeCalls++;
+        },
+        cancelAllOpenOrders: async () => {},
+        fetchOpenPositionsRisk: async () => [
+          {
+            symbol: "BLESSUSDT",
+            positionAmt: -213612,
+            entryPrice: 0.01181,
+            markPrice: 0.0115,
+            unRealizedProfit: 65,
+            leverage: 12,
+            liquidationPrice: 0.0126,
+          },
+        ],
+      } as unknown as import("../execution/binanceTradeClient").BinanceTradeClient;
+
+      const engine = new ExecutionEngine(
+        db,
+        new CircuitBreaker({ name: "closeverify-test", failureThreshold: 5, cooldownMs: 10_000 }),
+        mockTradeClient
+      );
+      const liveCfg = { ...DEFAULT_ENGINE_CONFIG, executionMode: "LIVE" as const };
+      engine.setCredentials({ apiKey: "k", apiSecret: "s", testnet: true });
+      await engine.refreshLiveBalanceIfNeeded(liveCfg);
+
+      const ord = await engine.placeOrder(
+        {
+          symbol: "BLESSUSDT",
+          sector: "OTHER",
+          side: "SHORT",
+          entryPrice: 0.01181,
+          slPrice: 0.01272,
+          tpPrice: 0.0102,
+          leverage: 12,
+          orderType: "MARKET",
+        },
+        liveCfg
+      );
+
+      await expect(
+        engine.closeOrCancelOrder(ord.clientOrderId, 0.01146, "FORECAST_FLAT_PROFIT_EXIT", liveCfg)
+      ).rejects.toThrow("Sàn Binance vẫn còn vị thế BLESSUSDT");
+
+      // Đã thử đóng lại phần dư (2 lần) và giữ nguyên ACTIVE trên App để không báo CLOSED giả
+      expect(closeCalls).toBe(2);
+      expect(db.getOrders(10)[0].status).toBe("ACTIVE");
+    } finally {
+      db.close();
+    }
+  });
 });

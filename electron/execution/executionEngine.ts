@@ -67,6 +67,7 @@ export class ExecutionEngine {
   private usdtVndRate = 25_500;
   private symbolSpecs = new Map<string, SymbolExchangeSpec>();
   private readonly livePnlCache = new Map<string, number>();
+  private readonly placingSymbols = new Set<string>();
   private lastRegimeLogAt = 0;
   private readonly lastAutoSkipLogAt = new Map<string, number>();
 
@@ -239,10 +240,36 @@ export class ExecutionEngine {
       const dbOpenOrders = this.db
         .getOrders(100)
         .filter((o) => o.mode === "LIVE" && (o.status === "ACTIVE" || o.status === "PENDING"));
-      const dbSymbols = new Set(dbOpenOrders.map((o) => o.symbol));
       const now = Date.now();
 
+      // Tự động dọn bản ghi ACTIVE trùng symbol ở chế độ LIVE (do One-Way Mode sàn chỉ có 1 vị thế/mã)
+      const seenActiveSymbols = new Map<string, OrderRecord>();
       for (const ord of dbOpenOrders) {
+        if (ord.status !== "ACTIVE") continue;
+        const prev = seenActiveSymbols.get(ord.symbol);
+        if (!prev) {
+          seenActiveSymbols.set(ord.symbol, ord);
+          continue;
+        }
+        const keepCurrent = prev.clientOrderId.startsWith("TDNA_EX_") && !ord.clientOrderId.startsWith("TDNA_EX_");
+        const dup = keepCurrent ? prev : ord;
+        if (keepCurrent) seenActiveSymbols.set(ord.symbol, ord);
+        dup.status = "CANCELLED";
+        dup.pnl = 0;
+        dup.updatedAt = now;
+        dup.metaJson = JSON.stringify({
+          ...safeParseJson(dup.metaJson),
+          closeReason: "DUPLICATE_RECONCILE_CLEANUP",
+        });
+        this.db.upsertOrder(dup);
+        this.livePnlCache.delete(dup.clientOrderId);
+        this.db.appendLog("INFO", "reconcile", `[LIVE] Đã tự động dọn bản ghi trùng lặp ${dup.symbol} (${dup.clientOrderId}).`);
+      }
+
+      const activeCleanOrders = dbOpenOrders.filter((o) => o.status === "ACTIVE" || o.status === "PENDING");
+      const dbSymbols = new Set(activeCleanOrders.map((o) => o.symbol));
+
+      for (const ord of activeCleanOrders) {
         const exPos = posMap.get(ord.symbol);
 
         if (ord.status === "PENDING") {
@@ -365,7 +392,7 @@ export class ExecutionEngine {
 
       // Nhập các vị thế mở trực tiếp trên Binance chưa có trong SQLite (kèm SL/TP nếu đã đặt trên sàn)
       for (const pos of positions) {
-        if (dbSymbols.has(pos.symbol)) continue;
+        if (dbSymbols.has(pos.symbol) || this.placingSymbols.has(pos.symbol)) continue;
         const side: "LONG" | "SHORT" = pos.positionAmt > 0 ? "LONG" : "SHORT";
         const pnl = Math.round(pos.unRealizedProfit * 100) / 100;
         const adoptedId = `TDNA_EX_${pos.symbol}_${now}`;
@@ -538,6 +565,18 @@ export class ExecutionEngine {
   }
 
   async placeOrder(input: PlaceOrderInput, config: RiskAndEngineConfig): Promise<OrderRecord> {
+    if (this.placingSymbols.has(input.symbol)) {
+      throw new Error(`Mã ${input.symbol} đang có lệnh chờ xử lý lên sàn, vui lòng đợi.`);
+    }
+    this.placingSymbols.add(input.symbol);
+    try {
+      return await this.placeOrderInternal(input, config);
+    } finally {
+      this.placingSymbols.delete(input.symbol);
+    }
+  }
+
+  private async placeOrderInternal(input: PlaceOrderInput, config: RiskAndEngineConfig): Promise<OrderRecord> {
     const snap = this.getSnapshot(config);
 
     // 1. Lá chắn Kill-Switch lỗ ngày
@@ -859,6 +898,22 @@ export class ExecutionEngine {
         // Bỏ qua nếu không còn lệnh chờ
       }
       await new Promise((r) => setTimeout(r, 250));
+      if (typeof this.tradeClient.fetchOpenPositionsRisk === "function") {
+        const checkPos = await this.tradeClient.fetchOpenPositionsRisk(this.credentials);
+        const rem = checkPos.find((p) => p.symbol === order.symbol && Math.abs(p.positionAmt) > 0);
+        if (rem) {
+          const remSide: "LONG" | "SHORT" = rem.positionAmt > 0 ? "LONG" : "SHORT";
+          await this.tradeClient.closePositionMarket(this.credentials, order.symbol, remSide, Math.abs(rem.positionAmt));
+          await new Promise((r) => setTimeout(r, 250));
+          const verifyAgain = await this.tradeClient.fetchOpenPositionsRisk(this.credentials);
+          const stillOpen = verifyAgain.find((p) => p.symbol === order.symbol && Math.abs(p.positionAmt) > 0);
+          if (stillOpen) {
+            throw new Error(
+              `Sàn Binance vẫn còn vị thế ${order.symbol} (${stillOpen.positionAmt}) sau khi gửi lệnh đóng. Giữ nguyên trạng thái ACTIVE để bảo vệ đồng bộ!`
+            );
+          }
+        }
+      }
       exchangeRealized = await this.tradeClient.fetchRecentNetIncome(
         this.credentials,
         order.symbol,
