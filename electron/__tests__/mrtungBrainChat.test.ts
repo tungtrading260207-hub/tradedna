@@ -158,5 +158,18 @@ describe("MrTung Brain Chat Local", () => {
     const ksTermRes = askMrTungBrain("Kill-Switch là gì?", sampleCtx);
     expect(ksTermRes.intent).toBe("GLOSSARY_GUIDE");
     expect(ksTermRes.text).toContain("Kill-Switch");
+
+    // Kiểm chứng Ma trận Tình huống Thực chiến đa nhánh (không bị tầng trên cướp intent)
+    const autoCloseRes = askMrTungBrain("Tại sao lệnh đang lãi mà hệ thống tự động đóng lệnh hoặc tự hủy LIMIT?", sampleCtx);
+    expect(autoCloseRes.intent).toBe("TROUBLESHOOTING_MATRIX_GUIDE");
+    expect(autoCloseRes.text).toContain("FORECAST_FLAT_PROFIT_EXIT");
+
+    const levRes = askMrTungBrain("Tại sao Kèo Vàng đòn bẩy chỉ 20x còn bên Mã đơn lên 125x?", sampleCtx);
+    expect(levRes.intent).toBe("TROUBLESHOOTING_MATRIX_GUIDE");
+    expect(levRes.text).toContain("leverageBracket");
+
+    const usbRes = askMrTungBrain("Tại sao cắm USB sang máy khác lại bắt nhập lại API Key?", sampleCtx);
+    expect(usbRes.intent).toBe("TROUBLESHOOTING_MATRIX_GUIDE");
+    expect(usbRes.text).toContain("DPAPI");
   });
 });

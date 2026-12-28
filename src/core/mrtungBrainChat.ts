@@ -409,10 +409,15 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
   const isGlossaryQuery =
     !explicitSymbol &&
     /(tu dien|thuat ngu|tieng anh|giai nghia|la gi|la sao|nghia la|co nghia|khai niem)/.test(norm);
+  const isWhySystemQuestion =
+    !explicitSymbol &&
+    /(tai sao|vi sao|ly do|sao lai|tu dung|tu nhien|bi lam sao|khong hieu sao)/.test(norm) &&
+    !/(con nay|ma nay|no |dong nay|gia tang|gia giam|\bsap\b|bay thanh khoan|can bay)/.test(norm);
   const isSystemOrTroubleshoot =
     !explicitSymbol &&
     (isGlossaryQuery ||
-      /(tai sao.*(tien|vi|bi tru|khong thay|khong (tu dong )?(vao|dat|mo|khop)|loi|bao tri|he thong|keo vang|auto)|khong (tu dong )?(vao|dat|mo|khop) lenh|mat tien|hut tien|lech so du|treo 35s|websocket|ws-fapi|-4005|-4120|-2015|-2008|-4048|-4061|bao tri|sua loi|tat cuong buc|mat dien|tat app|lay key|tao key|tao api|api key|huong dan|phan tich ma|tradingview|bat dau|nguoi moi|toi uu nhat|van hanh|van khong duoc|van loi|truong hop [1-4]|so [1-4]|buoc [1-5])/.test(
+      isWhySystemQuestion ||
+      /(khong (tu dong )?(vao|dat|mo|khop) lenh|mat tien|hut tien|lech so du|treo 35s|websocket|ws-fapi|-4005|-4120|-2015|-2008|-4048|-4061|bao tri|sua loi|tat cuong buc|mat dien|tat app|lay key|tao key|tao api|api key|huong dan|phan tich ma|tradingview|bat dau|nguoi moi|toi uu nhat|van hanh|van khong duoc|van loi|truong hop [1-4]|so [1-4]|buoc [1-5]|networkmenu|chot non|cat non|tu dong dong|tu huy)/.test(
         norm
       ));
   const isDeepDive =
@@ -681,6 +686,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
   if (
     !explicitSymbol &&
     !isGlossaryQuery &&
+    !isWhySystemQuestion &&
     /(tat cuong buc|tat dot ngot|mat dien|tat app|dong bo lenh|lenh ngoai san|dien thoai|adopt|reconcile)/.test(norm)
   ) {
     return {
@@ -707,6 +713,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
   if (
     !explicitSymbol &&
     !isGlossaryQuery &&
+    !isWhySystemQuestion &&
     /(lay key|tao key|tao api|lay api|api key|api secret|ket sat|one-way|one way|hedge mode|testnet|demo|thu nghiem|lien ket san|-2008|-2015|-1022|-1021|-4048|-4061)/.test(
       norm
     )
@@ -741,6 +748,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
   if (
     !explicitSymbol &&
     !isGlossaryQuery &&
+    !isWhySystemQuestion &&
     /(ma don|phan tich ma|4 bieu do|chronof|tachyon|cvd|phan ky|signal|tradingview|trading view|bollinger|rsi|net ve|giu net ve|perp|spot|hieu nang|quy trinh|tan dung)/.test(
       norm
     )
@@ -935,14 +943,80 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
     };
   }
 
-  // 2F. Ma trận Xử lý Sự cố & Giải đáp hiện tượng thực tế cho Nhà đầu tư (Troubleshoot Matrix)
+  // 2F. Ma trận Tình huống Thực chiến & Xử lý Sự cố cho Nhà đầu tư (Troubleshoot Matrix)
   if (
     !explicitSymbol &&
-    /(tai sao|sao lai|mat tien|hut tien|bi tru|lech so du|khong khop|hoang mang|khong thay lenh|khong (tu dong )?(vao|dat|mo|khop) lenh|dung im|treo 35s|websocket|ws-fapi|-4005|-4120|bao tri|sua loi|co phai loi)/.test(
-      norm
-    )
+    (isWhySystemQuestion ||
+      /(mat tien|hut tien|bi tru|lech so du|khong khop|hoang mang|khong thay lenh|khong (tu dong )?(vao|dat|mo|khop) lenh|dung im|treo 35s|websocket|ws-fapi|-4005|-4120|bao tri|sua loi|co phai loi|networkmenu|chot non|cat non|tu dong dong|tu huy)/.test(
+        norm
+      ))
   ) {
     const diag = buildLiveDiagnosticSummary(ctx);
+
+    // Nhánh tình huống A: Tự động đóng lệnh đang lãi / Tự hủy lệnh LIMIT
+    if (/(tu dong dong|tu dong chot|tu dong cat|chot non|cat non|tu huy|bi huy|cancelled|huy lenh)/.test(norm)) {
+      return {
+        intent: "TROUBLESHOOTING_MATRIX_GUIDE",
+        resolvedSymbol: null,
+        resolvedSector: null,
+        followUpSuggestions: [
+          "FORECAST_FLIP_EXIT là gì?",
+          "Kiểm tra các lệnh đang mở",
+          "Tắt app đột ngột lệnh có sao không?",
+        ],
+        text:
+          `🛡️ **Giải đáp Tình huống — Tại sao hệ thống Tự đóng lệnh / Tự hủy LIMIT:**\n${diag}\n\n` +
+          "1. **Lệnh đang lãi nhưng tự đóng (`FORECAST_FLAT_PROFIT_EXIT` / `FORECAST_FLIP_EXIT`):**\n" +
+          "   • Khi lệnh đã đạt lợi nhuận từ **>= 0.35R** và dự phóng 30 nến chuyển sang đi ngang hết sóng, hoặc dự phóng đảo chiều ngược pha **3 chu kỳ liên tiếp**, bot chủ động đóng lệnh để **bảo toàn lãi thật**, không chờ giá quay ngược cắn SL.\n" +
+          "   • *Ngoại lệ:* Lệnh thủ công đặt từ **Phòng Phân tích Mã đơn** khi **tắt Full-Auto** sẽ không bị đóng sớm tự động.\n\n" +
+          "2. **Lệnh chờ `LIMIT` tự dưng bị hủy (`CANCELLED`):**\n" +
+          "   • Khi đang bật `Full-Auto`, nếu dự phóng đổi hướng hoặc giá trôi xa quá vùng Entry tối ưu trước khi khớp, bot tự hủy lệnh chờ `LIMIT` (hoàn toàn **không mất phí**).",
+      };
+    }
+
+    // Nhánh tình huống B: Đòn bẩy (20x vs 125x), Khóa trần vốn, MIN_NOTIONAL, mới mở đã âm nhẹ / lệch PnL
+    if (/(don bay|20x|125x|150x|khoa tran|thap hon|am nhe|moi mo|khac binance|pnl khac|phi mo)/.test(norm)) {
+      return {
+        intent: "TROUBLESHOOTING_MATRIX_GUIDE",
+        resolvedSymbol: null,
+        resolvedSector: null,
+        followUpSuggestions: [
+          "Vốn 500 đô thì cấu hình sao?",
+          "Liq và Margin là gì?",
+          "Kiểm tra các lệnh đang mở",
+        ],
+        text:
+          `⚖️ **Giải đáp Tình huống — Đòn bẩy, Khóa trần vốn & PnL lúc mới mở:**\n${diag}\n\n` +
+          "1. **Tại sao Kèo Vàng giới hạn tối đa 20x còn Phân tích Mã đơn lên tới 125x–150x?**\n" +
+          "   • Full-Auto khóa trần **20x** để đảm bảo SL luôn nằm xa giá thanh lý (`Liq`), chống quét râu bất ngờ. Còn bên **Phân tích Mã đơn** là lệnh thủ công nên mở theo đúng trần sàn thật (`leverageBracket`, VD BTC tới 125x/150x).\n\n" +
+          "2. **Tại sao có cảnh báo 'Tổng ví thấp hơn mốc khóa trần'?**\n" +
+          "   • Khi vốn thực đang thấp hơn `Trần vốn tính Risk` (VD trần $5,000 nhưng ví còn $4,850), hệ thống **tự động hạ Risk theo số dư thực ($4,850)** để tránh đánh quá sức chịu đựng của tài khoản.\n\n" +
+          "3. **Tại sao PnL trên App có thể lệch nhẹ với web Binance?**\n" +
+          "   • App tính theo giá Realtime/Last Price, còn sàn Binance tính thanh lý theo **Mark Price** và trừ thêm phí giao dịch 2 chiều + Funding Rate 8h.",
+      };
+    }
+
+    // Nhánh tình huống C: USB cắm sang máy khác, Làm mới, TradingView mất nét vẽ, networkMenu went wrong
+    if (/(usb|may khac|nhap lai key|lam moi|net ve|tradingview|networkmenu|f5)/.test(norm)) {
+      return {
+        intent: "TROUBLESHOOTING_MATRIX_GUIDE",
+        resolvedSymbol: null,
+        resolvedSector: null,
+        followUpSuggestions: [
+          "Cách tạo API Key & Test Demo?",
+          "Bắt đầu từ đâu cho người mới?",
+        ],
+        text:
+          `💻 **Giải đáp Tình huống — USB, Két sắt DPAPI, TradingView & Binance Demo:**\n${diag}\n\n` +
+          "1. **Cắm USB sang máy tính khác phải nhập lại API Key:**\n" +
+          "   • Đây là **tính năng bảo mật phần cứng (Windows DPAPI)**: API Key được mã hóa theo chữ ký phần cứng của từng máy PC, nên nếu kẻ gian lấy trộm USB cắm sang máy lạ cũng không thể giải mã lấy Key của anh.\n\n" +
+          "2. **Web `demo.binance.com` báo `networkMenu went wrong`:**\n" +
+          "   • Đây là lỗi cache trình duyệt của phía web Binance Demo, anh chỉ cần bấm **F5 tải lại trang** là hết.\n\n" +
+          "3. **Nút `Làm mới` ở góc trên App & Nét vẽ TradingView:**\n" +
+          "   • Nút `Làm mới` kéo lại toàn bộ trạng thái SQLite + số dư mới nhất ngay lập tức mà không làm gián đoạn chu kỳ chạy ngầm. Nét vẽ TradingView được lưu riêng theo từng mã và giữ nguyên khi chuyển tab.",
+      };
+    }
+
     return {
       intent: "TROUBLESHOOTING_MATRIX_GUIDE",
       resolvedSymbol: null,
