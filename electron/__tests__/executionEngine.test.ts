@@ -756,4 +756,102 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
       db.close();
     }
   });
+
+  it("reconcileLiveState (LIVE) adopt vị thế mở kèm SL/TP stopPrice và adopt lệnh LIMIT ngoài sàn vào PENDING", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tradedna-reconcile-"));
+    tempDirs.push(tmpDir);
+    const db = new LocalDatabase(path.join(tmpDir, "test.sqlite"));
+    try {
+      const mockTradeClient = {
+        verifyAccountConnection: async () => ({
+          ok: true,
+          testnet: false,
+          walletBalance: 1500,
+          availableBalance: 1200,
+          isHedgeMode: false,
+          bracketsCount: 1,
+          leverageMap: { ETHUSDT: 75, SOLUSDT: 50 },
+          checkedAt: Date.now(),
+        }),
+        fetchUsdtBalanceDetails: async () => ({
+          walletBalance: 1500,
+          availableBalance: 1200,
+        }),
+        fetchOpenPositionsRisk: async () => [
+          {
+            symbol: "ETHUSDT",
+            positionAmt: 0.5,
+            entryPrice: 3000,
+            markPrice: 3050,
+            unRealizedProfit: 25,
+            leverage: 10,
+            liquidationPrice: 2710,
+            marginType: "isolated",
+          },
+        ],
+        fetchOpenOrders: async () => [
+          {
+            orderId: 9001,
+            symbol: "ETHUSDT",
+            side: "SELL",
+            type: "STOP_MARKET",
+            status: "NEW",
+            price: 0,
+            stopPrice: 2900,
+            origQty: 0.5,
+            reduceOnly: true,
+          },
+          {
+            orderId: 9002,
+            symbol: "ETHUSDT",
+            side: "SELL",
+            type: "TAKE_PROFIT_MARKET",
+            status: "NEW",
+            price: 0,
+            stopPrice: 3300,
+            origQty: 0.5,
+            reduceOnly: true,
+          },
+          {
+            orderId: 9003,
+            symbol: "SOLUSDT",
+            side: "BUY",
+            type: "LIMIT",
+            status: "NEW",
+            price: 140,
+            stopPrice: 0,
+            origQty: 2,
+            reduceOnly: false,
+          },
+        ],
+      } as unknown as import("../execution/binanceTradeClient").BinanceTradeClient;
+
+      const engine = new ExecutionEngine(
+        db,
+        new CircuitBreaker({ name: "reconcile-test", failureThreshold: 3, cooldownMs: 10_000 }),
+        mockTradeClient
+      );
+      const liveCfg = { ...DEFAULT_ENGINE_CONFIG, executionMode: "LIVE" as const };
+      engine.setCredentials({ apiKey: "k", apiSecret: "s", testnet: false });
+      await engine.reconcileLiveState(liveCfg);
+
+      const orders = db.getOrders(50);
+      const ethActive = orders.find((o) => o.symbol === "ETHUSDT" && o.status === "ACTIVE");
+      const solPending = orders.find((o) => o.symbol === "SOLUSDT" && o.status === "PENDING");
+
+      expect(ethActive).toBeDefined();
+      expect(ethActive!.clientOrderId).toContain("TDNA_EX_ETHUSDT");
+      expect(ethActive!.side).toBe("LONG");
+      expect(ethActive!.slPrice).toBe(2900);
+      expect(ethActive!.tpPrice).toBe(3300);
+
+      expect(solPending).toBeDefined();
+      expect(solPending!.clientOrderId).toContain("TDNA_EX_LIM_SOLUSDT_");
+      expect(solPending!.side).toBe("LONG");
+      expect(solPending!.entryPrice).toBe(140);
+      expect(solPending!.qty).toBe(2);
+    } finally {
+      db.close();
+    }
+  });
 });

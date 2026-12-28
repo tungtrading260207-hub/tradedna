@@ -103,4 +103,21 @@ describe("MrTung Brain Chat Local", () => {
     expect(guideRes.text).toContain("Két sắt DPAPI");
     expect(guideRes.text).toContain("Đặt vốn Paper");
   });
+
+  it("Phân tầng rạch ròi các intent hướng dẫn mới (Sync/Crash, API Key/Testnet, Terminal/TradingView)", () => {
+    const syncRes = askMrTungBrain("Đang có lệnh mà tắt app đột ngột hoặc mất điện thì có đồng bộ lại không?", sampleCtx);
+    expect(syncRes.intent).toBe("SYNC_AND_CRASH_RECOVERY_GUIDE");
+    expect(syncRes.text).toContain("STOP_MARKET");
+    expect(syncRes.text).toContain("LIMIT");
+
+    const apiRes = askMrTungBrain("Hướng dẫn tạo API Key demo.binance.com và sửa lỗi -2015", sampleCtx);
+    expect(apiRes.intent).toBe("BINANCE_API_KEY_GUIDE");
+    expect(apiRes.text).toContain("demo.binance.com");
+    expect(apiRes.text).toContain("-2015");
+
+    const tvRes = askMrTungBrain("Cách dùng trang Phân tích Mã đơn và Biểu đồ TradingView", sampleCtx);
+    expect(tvRes.intent).toBe("TERMINAL_AND_TV_GUIDE");
+    expect(tvRes.text).toContain("ChronoFractal");
+    expect(tvRes.text).toContain("TradingView");
+  });
 });

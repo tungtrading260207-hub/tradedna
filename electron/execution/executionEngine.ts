@@ -184,6 +184,20 @@ export class ExecutionEngine {
           .filter((o) => o.type === "STOP_MARKET" || o.type === "STOP")
           .map((o) => o.symbol)
       );
+      const exSlPriceBySymbol = new Map<string, number>();
+      const exTpPriceBySymbol = new Map<string, number>();
+      for (const o of openOrdersOnExchange) {
+        const sp = Number(o.stopPrice ?? 0);
+        if (sp <= 0) continue;
+        if ((o.type === "STOP_MARKET" || o.type === "STOP") && !exSlPriceBySymbol.has(o.symbol)) {
+          exSlPriceBySymbol.set(o.symbol, sp);
+        } else if (
+          (o.type === "TAKE_PROFIT_MARKET" || o.type === "TAKE_PROFIT") &&
+          !exTpPriceBySymbol.has(o.symbol)
+        ) {
+          exTpPriceBySymbol.set(o.symbol, sp);
+        }
+      }
 
       const dbOpenOrders = this.db
         .getOrders(100)
@@ -199,7 +213,13 @@ export class ExecutionEngine {
             ord.status = "ACTIVE";
             ord.entryPrice = exPos.entryPrice > 0 ? exPos.entryPrice : ord.entryPrice;
             ord.qty = Math.abs(exPos.positionAmt);
-            ord.updatedAt = now;
+            if (ord.slPrice <= 0 && exSlPriceBySymbol.has(ord.symbol)) {
+            ord.slPrice = exSlPriceBySymbol.get(ord.symbol)!;
+          }
+          if (ord.tpPrice <= 0 && exTpPriceBySymbol.has(ord.symbol)) {
+            ord.tpPrice = exTpPriceBySymbol.get(ord.symbol)!;
+          }
+          ord.updatedAt = now;
             const pnl = Math.round(exPos.unRealizedProfit * 100) / 100;
             this.livePnlCache.set(ord.clientOrderId, pnl);
             ord.pnl = pnl;
@@ -224,7 +244,13 @@ export class ExecutionEngine {
             }
           } else if (!exOrderByClient.has(ord.clientOrderId) && !exOrderSymbols.has(ord.symbol)) {
             ord.status = "CANCELLED";
-            ord.updatedAt = now;
+            if (ord.slPrice <= 0 && exSlPriceBySymbol.has(ord.symbol)) {
+            ord.slPrice = exSlPriceBySymbol.get(ord.symbol)!;
+          }
+          if (ord.tpPrice <= 0 && exTpPriceBySymbol.has(ord.symbol)) {
+            ord.tpPrice = exTpPriceBySymbol.get(ord.symbol)!;
+          }
+          ord.updatedAt = now;
             ord.metaJson = JSON.stringify({
               ...safeParseJson(ord.metaJson),
               closeReason: "CANCELLED_ON_EXCHANGE",
@@ -247,6 +273,12 @@ export class ExecutionEngine {
               ...safeParseJson(ord.metaJson),
               liqPrice: exPos.liquidationPrice,
             });
+          }
+          if (ord.slPrice <= 0 && exSlPriceBySymbol.has(ord.symbol)) {
+            ord.slPrice = exSlPriceBySymbol.get(ord.symbol)!;
+          }
+          if (ord.tpPrice <= 0 && exTpPriceBySymbol.has(ord.symbol)) {
+            ord.tpPrice = exTpPriceBySymbol.get(ord.symbol)!;
           }
           ord.updatedAt = now;
           this.db.upsertOrder(ord);
@@ -273,6 +305,12 @@ export class ExecutionEngine {
           const realized = await this.tradeClient.fetchRecentNetIncome(creds, ord.symbol, ord.createdAt - 5000);
           ord.status = "CLOSED";
           ord.pnl = realized !== null ? realized : ord.pnl;
+          if (ord.slPrice <= 0 && exSlPriceBySymbol.has(ord.symbol)) {
+            ord.slPrice = exSlPriceBySymbol.get(ord.symbol)!;
+          }
+          if (ord.tpPrice <= 0 && exTpPriceBySymbol.has(ord.symbol)) {
+            ord.tpPrice = exTpPriceBySymbol.get(ord.symbol)!;
+          }
           ord.updatedAt = now;
           ord.metaJson = JSON.stringify({
             ...safeParseJson(ord.metaJson),
@@ -288,12 +326,14 @@ export class ExecutionEngine {
         }
       }
 
-      // Nhập các vị thế mở trực tiếp trên Binance chưa có trong SQLite
+      // Nhập các vị thế mở trực tiếp trên Binance chưa có trong SQLite (kèm SL/TP nếu đã đặt trên sàn)
       for (const pos of positions) {
         if (dbSymbols.has(pos.symbol)) continue;
         const side: "LONG" | "SHORT" = pos.positionAmt > 0 ? "LONG" : "SHORT";
         const pnl = Math.round(pos.unRealizedProfit * 100) / 100;
         const adoptedId = `TDNA_EX_${pos.symbol}_${now}`;
+        const adoptedSl = exSlPriceBySymbol.get(pos.symbol) ?? 0;
+        const adoptedTp = exTpPriceBySymbol.get(pos.symbol) ?? 0;
         const adopted: OrderRecord = {
           clientOrderId: adoptedId,
           exchangeOrderId: null,
@@ -302,8 +342,8 @@ export class ExecutionEngine {
           mode: "LIVE",
           status: "ACTIVE",
           entryPrice: pos.entryPrice,
-          slPrice: 0,
-          tpPrice: 0,
+          slPrice: adoptedSl,
+          tpPrice: adoptedTp,
           qty: Math.abs(pos.positionAmt),
           leverage: pos.leverage,
           riskPct: config.riskPct,
@@ -317,7 +357,51 @@ export class ExecutionEngine {
         };
         this.livePnlCache.set(adoptedId, pnl);
         this.db.upsertOrder(adopted);
-        this.db.appendLog("INFO", "reconcile", `[LIVE] Đã đồng bộ vị thế có sẵn trên sàn: ${side} ${pos.symbol}.`);
+        dbSymbols.add(pos.symbol);
+        this.db.appendLog(
+          "INFO",
+          "reconcile",
+          `[LIVE] Đã đồng bộ vị thế có sẵn trên sàn: ${side} ${pos.symbol} (SL=${adoptedSl}, TP=${adoptedTp}).`
+        );
+      }
+
+      // Nhập các lệnh LIMIT đang chờ khớp mở trực tiếp trên Binance chưa có trong SQLite
+      for (const exOrd of openOrdersOnExchange) {
+        if (exOrd.type !== "LIMIT") continue;
+        if (!exOrd.symbol || dbSymbols.has(exOrd.symbol) || posMap.has(exOrd.symbol)) continue;
+        const limPrice = Number(exOrd.price ?? 0);
+        const limQty = Number(exOrd.origQty ?? 0);
+        if (limPrice <= 0 || limQty <= 0) continue;
+        const limSide: "LONG" | "SHORT" = exOrd.side === "BUY" ? "LONG" : "SHORT";
+        const adoptedLimId = exOrd.clientOrderId || `TDNA_EX_LIM_${exOrd.symbol}_${now}`;
+        const adoptedLimit: OrderRecord = {
+          clientOrderId: adoptedLimId,
+          exchangeOrderId: exOrd.orderId || null,
+          symbol: exOrd.symbol,
+          side: limSide,
+          mode: "LIVE",
+          status: "PENDING",
+          entryPrice: limPrice,
+          slPrice: exSlPriceBySymbol.get(exOrd.symbol) ?? 0,
+          tpPrice: exTpPriceBySymbol.get(exOrd.symbol) ?? 0,
+          qty: limQty,
+          leverage: 10,
+          riskPct: config.riskPct,
+          pnl: 0,
+          createdAt: now,
+          updatedAt: now,
+          metaJson: JSON.stringify({
+            orderType: "LIMIT",
+            reason: "Nhập tự động từ lệnh LIMIT chờ trên Binance",
+          }),
+        };
+        this.db.upsertOrder(adoptedLimit);
+        dbSymbols.add(exOrd.symbol);
+        this.db.appendLog(
+          "INFO",
+          "reconcile",
+          `[LIVE] Đã đồng bộ lệnh LIMIT chờ ngoài sàn: ${limSide} ${exOrd.symbol} @ ${limPrice}.`
+        );
       }
 
       return this.getSnapshot(config);

@@ -421,10 +421,35 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
     };
   }
 
-  // 2E. Hướng dẫn tạo & lấy API Key Binance Futures an toàn & Testnet / Demo Trading (Cầm tay chỉ việc)
+  // 2C. Hướng dẫn về Tắt cưỡng bức App, Mất điện & Đồng bộ lệnh từ sàn Binance
   if (
     !explicitSymbol &&
-    /(lay key|tao key|tao api|lay api|api key|api secret|one-way|one way|hedge mode|testnet|demo|thu nghiem|lien ket san|-2008|-2015|-1022|-1021)/.test(
+    /(tat cuong buc|tat dot ngot|mat dien|tat app|dong bo lenh|lenh ngoai san|dien thoai|adopt|reconcile)/.test(norm)
+  ) {
+    return {
+      intent: "SYNC_AND_CRASH_RECOVERY_GUIDE",
+      resolvedSymbol: null,
+      resolvedSector: null,
+      followUpSuggestions: [
+        "Cách tạo API Key & Test Demo?",
+        "Hướng dẫn dùng Phân tích Mã đơn",
+        "Kiểm tra các lệnh đang mở",
+      ],
+      text:
+        "🛡️ **Đồng bộ Lệnh Sàn ↔ App & An toàn khi Tắt Cưỡng Bức App:**\n" +
+        "1. **Khi đang có lệnh chạy mà tắt app / mất điện:**\n" +
+        "   • Toàn bộ lệnh cứng **`STOP_MARKET` (Cắt lỗ)** và **`TAKE_PROFIT_MARKET` (Chốt lời)** đã được gửi lên máy chủ Binance, nên **sàn vẫn tự động bảo vệ tài khoản 100%**. Dữ liệu trong SQLite WAL cũng được giữ nguyên.\n" +
+        "   • Chỉ phần theo dõi thoát sớm theo dự phóng (`FORECAST_FLIP_EXIT`) tạm ngưng cho đến khi anh mở lại app.\n" +
+        "2. **Khi bật lại app hoặc mới liên kết API Key:**\n" +
+        "   • Hệ thống tự động đối soát 2 chiều (`reconcileLiveState`): **tự động nhập (Adopt) mọi vị thế đang mở sẵn trên sàn** (kèm `SL/TP` gắn sẵn trên sàn) và **cả các lệnh `LIMIT` đang chờ khớp** mở từ điện thoại.\n" +
+        "   • Nếu trong lúc tắt app, lệnh trên sàn đã chạm SL/TP hoặc đóng bằng tay trên điện thoại, khi bật app lại hệ thống tự kéo **Net PnL thực tế** và chuyển lệnh vào Nhật ký lịch sử.",
+    };
+  }
+
+  // 2D. Hướng dẫn tạo & lấy API Key Binance Futures an toàn & Testnet / Demo Trading (Cầm tay chỉ việc)
+  if (
+    !explicitSymbol &&
+    /(lay key|tao key|tao api|lay api|api key|api secret|ket sat|one-way|one way|hedge mode|testnet|demo|thu nghiem|lien ket san|-2008|-2015|-1022|-1021|-4048|-4061)/.test(
       norm
     )
   ) {
@@ -433,9 +458,9 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
       resolvedSymbol: null,
       resolvedSector: null,
       followUpSuggestions: [
+        "Tắt app đột ngột lệnh có sao không?",
         "Vốn 500 đô thì cấu hình sao?",
         "Hướng dẫn dùng Phân tích Mã đơn",
-        "Kèo nào ngon nhất lúc này?",
       ],
       text:
         "🔑 **Hướng dẫn Cầm Tay Chỉ Việc — Tạo API Key & Test Tiền Ảo Trên Binance Demo:**\n" +
@@ -450,11 +475,11 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
         "4. **Chỉnh Vị thế 1 chiều:** Ở màn hình Futures bấm `...` → **Preferences → Position Mode** → chọn **One-Way Mode**.\n" +
         "5. **Nạp vào TradeDNA:** Dán Key/Secret vào Két sắt API → **TÍCH ô `Sử dụng Binance Futures Testnet / Demo Trading`** → bấm **Mã hóa & Lưu Khóa** → chuyển `Chế độ` bên trái sang **LIVE** để chạy thử.\n\n" +
         "**C. Xử lý nhanh các mã lỗi thường gặp:**\n" +
-        "• `-2008`: Sai môi trường Key (nhầm giữa Demo/Testnet và sàn Thật) • `-2015`: Sai API Key, sai IP Whitelist hoặc thiếu quyền Futures • `-1022`: Sai API Secret • `-1021`: Đồng hồ Windows lệch giờ (bấm Sync Time).",
+        "• `-2008`: Sai môi trường Key (nhầm giữa Demo/Testnet và sàn Thật) • `-2015`: Sai API Key, sai IP Whitelist hoặc thiếu quyền Futures • `-1022`: Sai API Secret • `-1021`: Đồng hồ Windows lệch giờ (bấm Sync Time) • `-4048`: Mã đang kẹt vị thế Cross cũ trên sàn • `-4061`: Chưa chuyển sang One-Way Mode.",
     };
   }
 
-  // 2D. Hướng dẫn riêng trang Phân tích Mã đơn & Biểu đồ TradingView
+  // 2E. Hướng dẫn riêng trang Phân tích Mã đơn & Biểu đồ TradingView
   if (
     !explicitSymbol &&
     /(ma don|phan tich ma|4 bieu do|chronof|tachyon|cvd|phan ky|signal|tradingview|trading view|bollinger|rsi|net ve|giu net ve|perp|spot|hieu nang|quy trinh|tan dung)/.test(
@@ -466,7 +491,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
       resolvedSymbol: null,
       resolvedSector: null,
       followUpSuggestions: [
-        "Quy trình đánh hiệu quả nhất trên TradeDNA?",
+        "Cách tạo API Key & Test Demo?",
         "Vốn 500 đô thì cấu hình sao?",
         "Kèo nào ngon nhất lúc này?",
       ],
@@ -487,10 +512,10 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
     };
   }
 
-  // 2C. Hỏi hướng dẫn sử dụng, kết nối LIVE, Két sắt API, chuyển máy khác, Khóa trần, Biểu đồ, Tắt app
+  // 4. Hỏi hướng dẫn sử dụng tổng quan (LIVE, PAPER, Khóa trần, Khôi phục mặc định, ISOLATED, Tắt app)
   if (
     !explicitSymbol &&
-    /(huong dan|su dung|cach dung|ket noi|api|live|paper|may khac|khoa tran|lam moi|dong tat ca|bieu do|duong net dut|tat han|khay he thong|khoi phuc|mac dinh|reset cau hinh|isolated|cross)/.test(
+    /(huong dan|su dung|cach dung|ket noi|live|paper|may khac|khoa tran|lam moi|dong tat ca|bieu do|duong net dut|tat han|khay he thong|khoi phuc|mac dinh|reset cau hinh|isolated|cross)/.test(
       norm
     )
   ) {

@@ -23,6 +23,9 @@ export interface ExchangeOpenOrder {
   symbol: string;
   type: string;
   side: string;
+  price?: number;
+  stopPrice?: number;
+  origQty?: number;
 }
 
 export interface AccountVerifyResult {
@@ -223,6 +226,9 @@ export class BinanceTradeClient {
       symbol: String(r.symbol ?? ""),
       type: String(r.type ?? ""),
       side: String(r.side ?? ""),
+      price: Number(r.price ?? 0),
+      stopPrice: Number(r.stopPrice ?? 0),
+      origQty: Number(r.origQty ?? 0),
     }));
   }
 
