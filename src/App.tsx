@@ -1352,6 +1352,30 @@ export default function App() {
                         <strong className="text-primary">Mã hóa & Lưu Khóa</strong>.
                       </li>
                     </ol>
+
+                    <div className="mt-3 border-t border-border/60 pt-2.5">
+                      <div className="mb-1 font-bold text-sky-400">
+                        Quy trình Test liên kết sàn qua Binance Futures Testnet (Tiền ảo — Khuyên dùng trước khi đánh thật):
+                      </div>
+                      <ol className="list-decimal space-y-1 pl-4 text-muted-foreground">
+                        <li>
+                          Vào trang <code className="text-sky-400">testnet.binancefuture.com</code> → đăng nhập để nhận sẵn tiền ảo Futures miễn phí và lấy{" "}
+                          <strong className="text-foreground">API Key / Secret</strong> riêng của Testnet.
+                        </li>
+                        <li>
+                          Dán Key Testnet vào Két sắt → <strong className="text-amber-400">TÍCH chọn ô &quot;Sử dụng Binance Futures Testnet&quot;</strong> → bấm{" "}
+                          <strong className="text-primary">Mã hóa & Lưu Khóa</strong>.
+                        </li>
+                        <li>
+                          Chuyển mục <strong className="text-foreground">Chế độ</strong> bên trái sang <strong className="text-emerald-400">LIVE</strong> → TradeDNA sẽ gửi lệnh, gắn{" "}
+                          <code className="text-foreground">STOP_MARKET / TP</code> và đối soát 2 chiều trực tiếp trên sàn Testnet để bạn kiểm tra độ ổn định trước khi vào tiền thật.
+                        </li>
+                        <li>
+                          Khi đã yên tâm 100%, bấm <strong className="text-rose-400">Xóa khóa</strong> → nhập Key sàn thật →{" "}
+                          <strong className="text-rose-400">BỎ TÍCH Testnet</strong> để giao dịch tiền thật.
+                        </li>
+                      </ol>
+                    </div>
                   </div>
                 </div>
               </div>

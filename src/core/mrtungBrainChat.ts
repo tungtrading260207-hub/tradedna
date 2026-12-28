@@ -421,10 +421,12 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
     };
   }
 
-  // 2E. Hướng dẫn tạo & lấy API Key Binance Futures an toàn
+  // 2E. Hướng dẫn tạo & lấy API Key Binance Futures an toàn & Testnet
   if (
     !explicitSymbol &&
-    /(lay key|tao key|tao api|lay api|api key|api secret|one-way|one way|hedge mode|-2015|-1022|-1021)/.test(norm)
+    /(lay key|tao key|tao api|lay api|api key|api secret|one-way|one way|hedge mode|testnet|thu nghiem|lien ket san|-2015|-1022|-1021)/.test(
+      norm
+    )
   ) {
     return {
       intent: "BINANCE_API_KEY_GUIDE",
@@ -436,13 +438,13 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
         "Kèo nào ngon nhất lúc này?",
       ],
       text:
-        "🔑 **Hướng dẫn Tạo & Nạp API Key Binance Futures An Toàn (5 Bước):**\n" +
-        "1. Vào tài khoản Binance → **Quản lý API (API Management)** → **Create API** → chọn **System generated (HMAC)**.\n" +
-        "2. Đặt tên nhãn `TradeDNA`, xác nhận 2FA rồi **copy ngay `API Key` & `Secret Key`** *(Secret chỉ hiện 1 lần)*.\n" +
-        "3. Vào **Edit restrictions**: bật **Enable Reading** *(nếu chỉ muốn đọc số dư & trần đòn bẩy thật)* + bật **Enable Futures** *(khi sẵn sàng đánh LIVE)*. **TUYỆT ĐỐI TẮT Withdrawals (Rút tiền)**.\n" +
-        "4. Ở mục **IP Access**: gắn IP hiện tại để bảo mật cao nhất (hoặc chọn Unrestricted nếu mạng đổi IP liên tục).\n" +
-        "5. Vào **Binance Futures → Cài đặt → Position Mode**, chọn **One-Way Mode (1 chiều)**. Dán Key vào tab **Cấu hình & Két sắt API** → bấm **Mã hóa & Lưu Khóa** → hệ thống tự kiểm tra kết nối và báo ngay số dư thật + đòn bẩy thật của tài khoản anh.\n" +
-        "• *Mẹo xử lý lỗi nhanh:* `-2015` là sai API Key / sai IP / thiếu quyền Futures; `-1022` là sai Secret Key; `-1021` là đồng hồ Windows bị lệch giờ (cần Sync Time).",
+        "🔑 **Hướng dẫn Tạo API Key & Kiểm thử Binance Futures Testnet:**\n" +
+        "1. **Tạo API Key sàn thật:** Vào Binance → **Quản lý API** → **Create API** → chọn **System generated (HMAC)**. Bật **Enable Reading** + **Enable Futures** *(tuyệt đối TẮT Withdrawals)*. Ở Binance Futures chọn **One-Way Mode (1 chiều)**.\n" +
+        "2. **Kiểm tra ổn định liên kết qua Binance Testnet (Tiền ảo — Khuyên dùng trước khi đánh tiền thật):**\n" +
+        "   • Vào `testnet.binancefuture.com` đăng nhập để nhận tiền ảo và lấy cặp **API Key / Secret của Testnet**.\n" +
+        "   • Dán vào Két sắt API → **TÍCH chọn `Sử dụng Binance Futures Testnet`** → bấm **Mã hóa & Lưu Khóa**.\n" +
+        "   • Chuyển `Chế độ` sang **LIVE**: bot sẽ gửi lệnh thật, gắn `STOP_MARKET/TP` thật và đối soát 2 chiều ngay trên sàn thử nghiệm Binance để anh kiểm chứng trước khi bỏ tích Testnet đánh tiền thật.\n" +
+        "• *Mẹo xử lý lỗi:* `-2015` là sai API Key / sai IP / sai môi trường Testnet-Live / thiếu quyền Futures; `-1022` là sai Secret Key; `-1021` là đồng hồ Windows bị lệch giờ.",
     };
   }
 
