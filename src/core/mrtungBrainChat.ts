@@ -134,6 +134,34 @@ function detectMentionedSymbol(normQuery: string, ctx: BrainFullContext): string
  * - Xưng hô thân thiện, sắc bén theo phong cách Lyly (Em / Anh).
  * - Đọc trực tiếp dữ liệu live của TradeDNA để giải đáp tức thì trong 0ms.
  */
+function buildLiveDiagnosticSummary(ctx: BrainFullContext): string {
+  const ex = ctx.execution;
+  const goldenCount = ctx.forecastItems.filter((i) => i.triggerState === "GOLDEN_TRIGGER").length;
+  if (!ex) {
+    return `• **Trạng thái hệ thống:** Đang đồng bộ dữ liệu thực thi (hiện có ${goldenCount} Kèo Vàng \`GOLDEN_TRIGGER\`).`;
+  }
+  const issues: string[] = [];
+  if (ex.killSwitchActive) {
+    issues.push(`🔴 **Kill-Switch đang KHÓA** (lỗ ngày ${ex.dailyDrawdownPct}%), hệ thống cấm mở lệnh mới hôm nay.`);
+  }
+  if (!ex.autoTradeEnabled) {
+    issues.push("🟡 **Full-Auto đang TẮT** (`SEMI-AUTO`), nên app sẽ chỉ báo Kèo Vàng mà không tự bóp cò.");
+  }
+  if (ex.openOrders.length >= ex.maxOpenPositions) {
+    issues.push(`🟡 Đã đầy trần vị thế (**${ex.openOrders.length}/${ex.maxOpenPositions} lệnh**).`);
+  }
+  if (ex.availableBalanceUsdt < 15) {
+    issues.push(`🟡 Số dư khả dụng thấp (**$${ex.availableBalanceUsdt.toFixed(2)}**), có thể bị chặn bởi \`MIN_NOTIONAL\`.`);
+  }
+  if (ex.autoTradeEnabled && !ex.killSwitchActive && goldenCount > 0 && ex.openOrders.length === 0) {
+    issues.push(
+      `🟠 Đang bật **${ex.mode} Full-Auto**, có **${goldenCount} Kèo Vàng** nhưng chưa có lệnh mở — khả năng do: \`Regime Shield\` đi ngang, Cooldown 6h sau lệnh lỗ, \`Entry Drift\`, hoặc vướng \`maxQty\`/API sàn (xem Nhật ký tại Trung tâm Điều khiển).`
+    );
+  }
+  const header = `• **Chẩn đoán trực tiếp máy anh:** Chế độ **\`${ex.mode}\`** | Full-Auto: **${ex.autoTradeEnabled ? "BẬT" : "TẮT"}** | Khả dụng: **$${ex.availableBalanceUsdt.toFixed(2)}** | Vị thế: **${ex.openOrders.length}/${ex.maxOpenPositions}** | Kèo Vàng: **${goldenCount}**.`;
+  return issues.length > 0 ? `${header}\n${issues.map((s) => `• ${s}`).join("\n")}` : header;
+}
+
 export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply {
   const norm = normalizeVi(query);
   if (!norm) {
@@ -166,7 +194,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
   const explicitSymbol = detectMentionedSymbol(norm, ctx);
   const isSystemOrTroubleshoot =
     !explicitSymbol &&
-    /(tai sao.*(tien|vi|bi tru|khong thay|khong vao|khong dat|loi|bao tri|he thong)|mat tien|hut tien|lech so du|khong khop|treo 35s|websocket|ws-fapi|-4005|-4120|-2015|-2008|-4048|-4061|bao tri|sua loi|tat cuong buc|mat dien|tat app|lay key|tao key|tao api|api key|huong dan|phan tich ma|tradingview)/.test(
+    /(tai sao.*(tien|vi|bi tru|khong thay|khong vao|khong dat|loi|bao tri|he thong)|mat tien|hut tien|lech so du|khong khop|treo 35s|websocket|ws-fapi|-4005|-4120|-2015|-2008|-4048|-4061|bao tri|sua loi|tat cuong buc|mat dien|tat app|lay key|tao key|tao api|api key|huong dan|phan tich ma|tradingview|bat dau|nguoi moi|toi uu nhat|van hanh|van khong duoc|van loi|truong hop [1-4]|so [1-4]|buoc [1-5])/.test(
       norm
     );
   const isDeepDive =
@@ -519,6 +547,117 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
     };
   }
 
+  // 2F-0. Nối mạch đào sâu đa tầng qua lastIntent (khi người dùng trả lời số 1/2/3/bước/vẫn lỗi...)
+  if (
+    !explicitSymbol &&
+    ctx.lastIntent &&
+    /(van khong duoc|van loi|cu the hon|chi tiet hon|buoc [1-5]|truong hop [1-4]|^(so )?[1-4]$|tiep theo|lam sao nua)/.test(
+      norm
+    )
+  ) {
+    if (ctx.lastIntent === "TROUBLESHOOTING_MATRIX_GUIDE" || ctx.lastIntent === "TROUBLESHOOT_FOLLOWUP") {
+      const diag = buildLiveDiagnosticSummary(ctx);
+      if (/(1|so du|mat tien|hut tien|dong khan cap)/.test(norm)) {
+        return {
+          intent: "TROUBLESHOOT_FOLLOWUP",
+          resolvedSymbol: null,
+          resolvedSector: null,
+          followUpSuggestions: [
+            "Trường hợp 2: Có Kèo Vàng không vào Auto",
+            "Kiểm tra các lệnh đang mở",
+            "Cách tạo API Key & Test Demo?",
+          ],
+          text:
+            `🔎 **Đào sâu Nhánh 1 — Tiền ví giảm / Lệch số dư:**\n${diag}\n\n` +
+            "**Các bước kiểm tra dứt điểm ngay:**\n" +
+            "1. Mở tab **Lệnh & Quản trị Rủi ro → Nhật ký lịch sử giao dịch**: tìm các dòng `CLOSED` có ghi `EMERGENCY_CLOSE_SL_TP_FAILED` (lệch do đóng khẩn cấp khi sàn từ chối SL/TP).\n" +
+            "2. Nếu anh đang mở web `demo.binance.com` hoặc `binance.com`: bấm **F5 tải lại trang**, rồi mở tab **Lịch sử giao dịch (Trade History)** để đối chiếu phí + PnL từng lệnh.\n" +
+            "3. Nếu số dư App và Binance khớp nhưng vẫn thấy lỗ bất thường: vào **Trung tâm Điều khiển → Nhật ký hệ thống** chụp lại các dòng `ERROR` màu đỏ gửi bộ phận kỹ thuật.",
+        };
+      }
+      if (/(2|khong vao|khong dat|keo vang|auto)/.test(norm)) {
+        return {
+          intent: "TROUBLESHOOT_FOLLOWUP",
+          resolvedSymbol: null,
+          resolvedSector: null,
+          followUpSuggestions: [
+            "Trường hợp 3: Mã lỗi API / WebSocket",
+            "Vốn 500 đô thì cấu hình sao?",
+            "Kiểm tra các lệnh đang mở",
+          ],
+          text:
+            `🔎 **Đào sâu Nhánh 2 — Có Kèo Vàng nhưng Full-Auto không vào lệnh:**\n${diag}\n\n` +
+            "**Anh kiểm tra lần lượt 4 điểm sau:**\n" +
+            "1. Đảm bảo đã bật nút **Khởi động 24/7** (góc trên phải) VÀ tích **Full-Auto** trong tab Cấu hình.\n" +
+            "2. Kiểm tra **Trung tâm Điều khiển → Nhật ký hệ thống**: hệ thống luôn ghi rõ `[LIVE] Full-Auto bỏ qua <MÃ>: <Lý do>` hoặc `Lá chắn Regime Shield đang tạm khóa...`.\n" +
+            "3. Lưu ý `PAPER` và `LIVE` độc lập hoàn toàn: lệnh đang chạy bên `PAPER` không chặn bên `LIVE`.\n" +
+            "4. Nếu muốn tự test 1 lệnh ngay: sang tab **Kèo Vàng Dự phóng** bấm nút **Vào Ngay** hoặc sang **Phân tích Mã đơn** đặt lệnh tay.",
+        };
+      }
+      return {
+        intent: "TROUBLESHOOT_FOLLOWUP",
+        resolvedSymbol: null,
+        resolvedSector: null,
+        followUpSuggestions: [
+          "Trường hợp 1: Tiền ví giảm / lệch số dư",
+          "Trường hợp 2: Có Kèo Vàng không vào Auto",
+          "Cách tạo API Key & Test Demo?",
+        ],
+        text:
+          `🔎 **Đào sâu Chẩn đoán Kỹ thuật & Bảo trì:**\n${diag}\n\n` +
+          "• Nếu trong **Trung tâm Điều khiển → Nhật ký** có mã lỗi `-2015 / -2008 / -4048 / -4061` → nhắn em đúng mã lỗi đó để em hướng dẫn sửa 1 phát ăn ngay.\n" +
+          "• Nếu Nhật ký báo **`Luồng WebSocket bị treo quá 35s`** → đây là cơ chế tự phục hồi bình thường của app, không cần bảo trì.\n" +
+          "• Nếu lỗi lặp lại liên tục dù Key & One-Way Mode đã chuẩn → hãy chụp màn hình **Nhật ký hệ thống** và liên hệ đội ngũ kỹ thuật để kiểm tra bản cập nhật API sàn.",
+      };
+    }
+
+    if (ctx.lastIntent === "BINANCE_API_KEY_GUIDE") {
+      return {
+        intent: "BINANCE_API_KEY_GUIDE",
+        resolvedSymbol: null,
+        resolvedSector: null,
+        followUpSuggestions: [
+          "Tắt app đột ngột lệnh có sao không?",
+          "Vốn 500 đô thì cấu hình sao?",
+        ],
+        text:
+          "🔑 **Chi tiết thêm khi gặp vướng lúc tạo/nạp API Key:**\n" +
+          "• **Không thấy mục Futures trên `demo.binance.com`:** Bấm thẳng vào link `demo.binance.com/en/futures/BTCUSDT` hoặc bấm F5 nếu thấy `networkMenu went wrong`.\n" +
+          "• **Nạp Key xong nhưng báo lỗi `-2015` / `-2008`:** Kiểm tra lại xem **ô tích `Testnet / Demo Trading`** có khớp với loại Key không (Key từ `demo.binance.com` BẮT BUỘC phải TÍCH ô đó; Key sàn thật `binance.com` phải BỎ TÍCH).\n" +
+          "• **Nạp đúng rồi muốn kiểm tra:** Bấm nút **Kiểm tra kết nối** ngay cạnh nút Lưu để xem tổng ví & trần đòn bẩy thật hiện lên màu xanh là thành công 100%.",
+      };
+    }
+  }
+
+  // 2F-1. Lộ trình cho Người mới & Cách vận hành hệ thống tối ưu nhất
+  if (
+    !explicitSymbol &&
+    /(bat dau|nguoi moi|moi dung|van hanh toi uu|toi uu nhat|cach dung chuan|lo trinh)/.test(norm)
+  ) {
+    const diag = buildLiveDiagnosticSummary(ctx);
+    return {
+      intent: "ONBOARDING_AND_OPTIMAL_WORKFLOW",
+      resolvedSymbol: null,
+      resolvedSector: null,
+      followUpSuggestions: [
+        "Cách tạo API Key & Test Demo?",
+        "Vốn 500 đô thì cấu hình sao?",
+        "Hướng dẫn dùng Phân tích Mã đơn",
+      ],
+      text:
+        `🧭 **Lộ Trình 4 Bước Vận Hành TradeDNA Tối Ưu Nhất Cho Nhà Đầu Tư:**\n${diag}\n\n` +
+        "**Bước 1 — Chạy thử `PAPER` (1–2 ngày):**\n" +
+        "• Dùng tab **Lệnh & Quản trị Rủi ro → Đặt vốn Paper** đúng bằng số vốn thật anh dự định đánh, bật **Full-Auto** để quan sát cách bot lọc 3 khung `1D → 1H → 5M` và đóng sớm khi hết sóng.\n\n" +
+        "**Bước 2 — Test liên kết thật trên `Binance Demo` (`demo.binance.com`):**\n" +
+        "• Tạo API Key trên `demo.binance.com`, tích ô **Testnet / Demo Trading** trong Két sắt DPAPI, chuyển chế độ sang **LIVE** để kiểm chứng độ khớp lệnh Market/SL/TP chuẩn Algo API trên máy mình.\n\n" +
+        "**Bước 3 — Tối ưu Cấu hình & Khóa trần bảo toàn lãi:**\n" +
+        "• Vào **Cấu hình & Két sắt API**, bấm nút đề xuất của **AI Cố vấn Cấu hình** theo đúng số vốn và cài **Trần vốn tính Risk** (VD: `500` hoặc `5000`) để khi có lãi không bị phình size quá mức.\n\n" +
+        "**Bước 4 — Đánh LIVE tiền thật & Kết hợp Phân tích Mã đơn:**\n" +
+        "• Để bot **Full-Auto** tự săn `GOLDEN_TRIGGER` (tối đa 1 mã/ngành), kết hợp mở tab **Phân tích Mã đơn** + **Biểu đồ TradingView** khi muốn tự soi sâu hoặc bóp cò thủ công.\n\n" +
+        "*Anh đang ở Bước mấy rồi ạ? Nhắn em (VD: 'Bước 2', 'Vốn 500 đô', hoặc 'Cách tạo API Key') để em cầm tay chỉ việc tiếp nhé!*",
+    };
+  }
+
   // 2F. Ma trận Xử lý Sự cố & Giải đáp hiện tượng thực tế cho Nhà đầu tư (Troubleshoot Matrix)
   if (
     !explicitSymbol &&
@@ -526,17 +665,18 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
       norm
     )
   ) {
+    const diag = buildLiveDiagnosticSummary(ctx);
     return {
       intent: "TROUBLESHOOTING_MATRIX_GUIDE",
       resolvedSymbol: null,
       resolvedSector: null,
       followUpSuggestions: [
-        "Tắt app đột ngột lệnh có sao không?",
-        "Cách tạo API Key & Test Demo?",
-        "Kiểm tra các lệnh đang mở",
+        "1. Tiền ví giảm / lệch số dư",
+        "2. Có Kèo Vàng không vào Auto",
+        "3. Mã lỗi API / WebSocket",
       ],
       text:
-        "🛠️ **Ma Trận Xử Lý Sự Cố & Giải Đáp Nhà Đầu Tư (Vận Hành Thực Tế):**\n\n" +
+        `🛠️ **Ma Trận Chẩn Đoán & Xử Lý Sự Cố Nhà Đầu Tư:**\n${diag}\n\n` +
         "**1. Tiền ví giảm / Lệch số dư nhưng không thấy lệnh đang chạy:**\n" +
         "• *Đóng khẩn cấp bảo vệ vốn:* Nếu lệnh Market vừa khớp trên sàn nhưng bước gắn SL/TP bị sàn từ chối, lá chắn an toàn tự đóng vị thế ngay lập tức để tránh chạy trần không bảo vệ. Giao dịch này được ghi là `CLOSED` (`EMERGENCY_CLOSE_SL_TP_FAILED`) kèm phí 2 chiều trong Nhật ký.\n" +
         "• *Web Binance chưa F5:* Trình duyệt `demo.binance.com` hoặc Binance đôi khi giữ cache số cũ — hãy bấm **F5** và mở tab **Lịch sử giao dịch** để đối chiếu.\n" +
@@ -550,7 +690,8 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
         "• `-4120`: Sàn yêu cầu Algo Order API cho SL/TP (hệ thống đã dùng chuẩn `/fapi/v1/algoOrder`).\n" +
         "• `-2015 / -2008 / -4048 / -4061`: Lỗi cấu hình API Key / IP / Cross / Hedge Mode trên Binance.\n\n" +
         "**4. Khi nào cần liên hệ Kỹ thuật / Bảo trì:**\n" +
-        "• Khi Nhật ký hệ thống báo lỗi `ERROR` lặp lại liên tục dù đã kiểm tra API Key, One-Way Mode và mạng Internet ổn định, hoặc xuất hiện mã lỗi HTTP 400/500 mới từ sàn Binance. Hãy chụp màn hình **Nhật ký hệ thống** ở Trung tâm Điều khiển để đội ngũ kỹ thuật xử lý chính xác.",
+        "• Khi Nhật ký hệ thống báo lỗi `ERROR` lặp lại liên tục dù đã kiểm tra API Key, One-Way Mode và mạng Internet ổn định, hoặc xuất hiện mã lỗi HTTP 400/500 mới từ sàn Binance.\n\n" +
+        "*👉 Để em đào sâu đúng vấn đề anh đang gặp, anh nhắn em số **1**, **2**, **3** hoặc mô tả cụ thể hơn (VD: 'vẫn không vào lệnh', 'báo lỗi -2015') nhé!*",
     };
   }
 
@@ -675,21 +816,21 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
     };
   }
 
-  // 7. Fallback gợi mở thông minh
+  // 7. Fallback gợi mở & hỏi ngược thông minh để nắm đúng nhu cầu
   return {
     intent: "FALLBACK",
     resolvedSymbol: ctx.lastDiscussedSymbol,
     resolvedSector: ctx.lastDiscussedSector ?? null,
     followUpSuggestions: [
       "Kèo nào ngon nhất lúc này?",
-      "Kiểm tra các lệnh đang mở",
-      "Ngành nào đang hút tiền mạnh?",
+      "Bắt đầu từ đâu cho người mới?",
+      "Tại sao không vào lệnh / lệch số dư?",
     ],
     text:
-      "Em chưa bắt đúng ý câu hỏi này của anh, nhưng em có thể trả lời ngay từ dữ liệu live nếu anh hỏi theo hướng:\n" +
-      "• *\"Kèo nào ngon nhất lúc này?\"*\n" +
-      "• *\"Kiểm tra các lệnh đang mở\"*\n" +
-      "• *\"Phân tích giúp em BTCUSDT\"* (hoặc bất kỳ mã nào)\n" +
-      "• *\"Ngành nào đang hút tiền mạnh?\"*",
+      "Em muốn hỗ trợ đúng trọng tâm nhất cho anh — hiện anh đang cần em giúp về **nhóm nào** ạ?\n" +
+      "1. **Soi kèo & Thị trường:** *\"Kèo nào ngon nhất lúc này?\"*, *\"Phân tích giúp em BTCUSDT\"*\n" +
+      "2. **Quản trị Vốn & Lệnh mở:** *\"Kiểm tra các lệnh đang mở\"*, *\"Vốn 500 đô thì cấu hình sao?\"*\n" +
+      "3. **Người mới & Kết nối Sàn:** *\"Bắt đầu từ đâu cho người mới?\"*, *\"Cách tạo API Key & Test Demo?\"*\n" +
+      "4. **Xử lý Sự cố / Hỏi tại sao:** *\"Tại sao có kèo vàng mà Auto không vào?\"*, *\"Tại sao tiền ví giảm?\"*",
   };
 }

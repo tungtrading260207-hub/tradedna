@@ -124,5 +124,15 @@ describe("MrTung Brain Chat Local", () => {
     expect(tsRes.intent).toBe("TROUBLESHOOTING_MATRIX_GUIDE");
     expect(tsRes.text).toContain("EMERGENCY_CLOSE_SL_TP_FAILED");
     expect(tsRes.text).toContain("Regime Shield");
+    expect(tsRes.text).toContain("Chẩn đoán trực tiếp máy anh");
+
+    const follow2 = askMrTungBrain("2", { ...sampleCtx, lastIntent: tsRes.intent });
+    expect(follow2.intent).toBe("TROUBLESHOOT_FOLLOWUP");
+    expect(follow2.text).toContain("Đào sâu Nhánh 2");
+
+    const onboardRes = askMrTungBrain("Người mới bắt đầu từ đâu để vận hành tối ưu nhất?", sampleCtx);
+    expect(onboardRes.intent).toBe("ONBOARDING_AND_OPTIMAL_WORKFLOW");
+    expect(onboardRes.text).toContain("Bước 1");
+    expect(onboardRes.text).toContain("Bước 4");
   });
 });
