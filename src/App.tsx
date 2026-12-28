@@ -199,6 +199,7 @@ interface ForecastSnapshot {
   goldenTriggerCount: number;
   waitingPullbackCount: number;
   sTierCount: number;
+  marketRegimeBlocked?: boolean;
   items: ForecastRankingItem[];
   evaluatedAt: number;
 }
@@ -910,10 +911,12 @@ export default function App() {
                       fapiBreaker?.state === "OPEN" ? "text-rose-400" : "text-emerald-400"
                     }`}
                   >
-                    {fapiBreaker?.state ?? "CLOSED"}
+                    {fapiBreaker?.state === "OPEN" ? "TẠM NGẮT (OPEN)" : "AN TOÀN (CLOSED)"}
                   </div>
                   <div className={`mt-1.5 text-[11px] ${vault?.hasKeys ? "text-emerald-400" : "text-amber-400"}`}>
-                    {vault?.hasKeys ? `API: ${vault.maskedApiKey}` : "Chưa nạp Binance API Key"}
+                    {vault?.hasKeys
+                      ? `API: ${vault.maskedApiKey} • ${vault.testnet ? "DEMO/TESTNET" : "SÀN THẬT"}`
+                      : "Chưa nạp Binance API Key"}
                   </div>
                 </div>
               </div>
@@ -978,7 +981,7 @@ export default function App() {
                           : "Chờ chu kỳ"}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
                       <span className="text-muted-foreground">Tầng 3 — Dữ liệu 5M (1m/lần)</span>
                       <span
                         className={`font-semibold ${
@@ -994,6 +997,26 @@ export default function App() {
                           : market?.tiers.tf5m.syncedSymbols
                           ? `${market.tiers.tf5m.syncedSymbols} mã (${formatTime(market.tiers.tf5m.lastSyncAt)})`
                           : "Chờ chu kỳ"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
+                      <span className="text-muted-foreground">Phễu 4 Nguồn (Vol + Ngành + RS)</span>
+                      <span className="font-semibold text-primary">
+                        {forecast
+                          ? `${forecast.evaluatedCount} mã (${forecast.goldenTriggerCount} Kèo Vàng • ${forecast.sTierCount} S-Tier)`
+                          : "Đang tổng hợp..."}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-muted-foreground">Lá chắn Thị trường (Regime Shield)</span>
+                      <span
+                        className={`font-semibold ${
+                          forecast?.marketRegimeBlocked ? "text-amber-400" : "text-emerald-400"
+                        }`}
+                      >
+                        {forecast?.marketRegimeBlocked
+                          ? "ĐANG KHÓA (Đi ngang/Nhiễu)"
+                          : "BÌNH THƯỜNG (Cho phép Auto)"}
                       </span>
                     </div>
                   </div>

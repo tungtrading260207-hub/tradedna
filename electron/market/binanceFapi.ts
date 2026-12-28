@@ -220,6 +220,8 @@ export class BinanceFuturesStream {
   private reconnectTimer: NodeJS.Timeout | null = null;
   private watchdogTimer: NodeJS.Timeout | null = null;
   private lastMessageAt = 0;
+  private emptyReconnectStreak = 0;
+  private gotMessageSinceOpen = false;
 
   readonly tickers = new Map<string, RawTicker24h>();
   private readonly onLog: (level: "INFO" | "WARN" | "ERROR", msg: string) => void;
@@ -267,12 +269,21 @@ export class BinanceFuturesStream {
       this.ws = ws;
 
       ws.on("open", () => {
-        this.reconnectDelayMs = 2000;
+        this.gotMessageSinceOpen = false;
         this.lastMessageAt = Date.now();
-        this.onLog("INFO", "Đã kết nối luồng giá Realtime Binance Futures (!ticker@arr).");
+        if (this.emptyReconnectStreak < 3) {
+          this.reconnectDelayMs = 2000;
+          this.onLog("INFO", "Đã kết nối luồng giá Realtime Binance Futures (!ticker@arr).");
+        }
       });
 
       ws.on("message", (buf) => {
+        if (!this.gotMessageSinceOpen && this.emptyReconnectStreak >= 3) {
+          this.onLog("INFO", "Luồng WebSocket (!ticker@arr) đã nhận lại gói tin Realtime bình thường.");
+        }
+        this.gotMessageSinceOpen = true;
+        this.emptyReconnectStreak = 0;
+        this.reconnectDelayMs = 2000;
         this.lastMessageAt = Date.now();
         try {
           const arr = JSON.parse(buf.toString()) as Array<Record<string, unknown>>;
@@ -316,9 +327,12 @@ export class BinanceFuturesStream {
 
   private scheduleReconnect(): void {
     if (this.stopped || this.reconnectTimer) return;
-    const wait = this.reconnectDelayMs;
-    this.reconnectDelayMs = Math.min(60_000, this.reconnectDelayMs * 2);
-    this.onLog("WARN", `Mất kết nối luồng giá. Tự nối lại sau ${wait / 1000}s...`);
+    const isQuietFallback = this.emptyReconnectStreak >= 3;
+    const wait = isQuietFallback ? 300_000 : this.reconnectDelayMs;
+    this.reconnectDelayMs = isQuietFallback ? 300_000 : Math.min(60_000, this.reconnectDelayMs * 2);
+    if (!isQuietFallback) {
+      this.onLog("WARN", `Mất kết nối luồng giá. Tự nối lại sau ${wait / 1000}s...`);
+    }
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();
@@ -330,7 +344,19 @@ export class BinanceFuturesStream {
     this.watchdogTimer = setInterval(() => {
       if (this.stopped) return;
       if (this.ws && this.lastMessageAt > 0 && Date.now() - this.lastMessageAt > 35_000) {
-        this.onLog("WARN", "Luồng WebSocket bị treo quá 35s. Đang tái khởi động kết nối...");
+        if (!this.gotMessageSinceOpen) {
+          this.emptyReconnectStreak++;
+          if (this.emptyReconnectStreak < 3) {
+            this.onLog("WARN", "Luồng WebSocket bị treo quá 35s. Đang tái khởi động kết nối...");
+          } else if (this.emptyReconnectStreak === 3) {
+            this.onLog(
+              "INFO",
+              "Luồng WebSocket chưa nhận được gói đẩy từ sàn; đang chạy REST Fallback (3s/lần) giữ giá Realtime ổn định và kiểm tra lại WS mỗi 5 phút."
+            );
+          }
+        } else {
+          this.onLog("WARN", "Luồng WebSocket bị treo quá 35s. Đang tái khởi động kết nối...");
+        }
         this.ws.terminate();
       }
     }, 15_000);
