@@ -256,11 +256,11 @@ const GLOSSARY_ENTRIES: GlossaryEntry[] = [
     usage: "TradeDNA bắt buộc ép sang ISOLATED trước mọi lệnh LIVE để không bao giờ bị cháy lan cả ví.",
   },
   {
-    keys: ["one-way", "one way", "hedge mode", "hedge"],
-    term: "One-Way Mode vs Hedge Mode",
+    keys: ["one-way", "one way", "hedge mode", "hedge", "single-asset", "single asset", "multi-assets", "multi asset"],
+    term: "One-Way Mode & Single-Asset Mode",
     category: "Sàn Binance & Kỹ thuật",
-    meaning: "One-Way (1 chiều): Mỗi mã chỉ giữ Long hoặc Short tại 1 thời điểm. Hedge (2 chiều): Cho phép giữ cả Long và Short cùng lúc trên 1 mã.",
-    usage: "TradeDNA yêu cầu bật One-Way Mode trên Binance để đồng bộ SL/TP chính xác 100%.",
+    meaning: "One-Way (1 chiều): Mỗi mã chỉ giữ Long hoặc Short tại 1 thời điểm (ngược với Hedge Mode 2 chiều). Single-Asset Mode: Chỉ dùng USDT làm ký quỹ độc lập (Multi-Assets Mode sẽ cấm chuyển sang ISOLATED).",
+    usage: "TradeDNA yêu cầu bật cả One-Way Mode + Single-Asset Mode và đóng sạch lệnh Cross cũ trên Binance trước khi chạy LIVE.",
   },
   {
     keys: ["kill-switch", "kill switch", "drawdown"],
@@ -737,7 +737,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
         "1. Mở `demo.binance.com/en/futures/BTCUSDT` → đăng nhập bằng tài khoản Binance *(nếu thấy lỗi `networkMenu went wrong` ở góc dưới trái thì bấm **F5** tải lại trang)*.\n" +
         "2. **Nhận tiền ảo:** Bấm biểu tượng **Cái Ví** (góc trên bên phải cạnh nút *Back to Live*) hoặc mục **Assets** bên dưới để nhận USDT ảo miễn phí.\n" +
         "3. **Tạo API Key Demo:** Bấm biểu tượng **Hình người** (góc trên phải) → **API Management** *(hoặc mở thẳng `demo.binance.com/en/my/settings/api-management`)* → **Create API** → chọn **System generated (HMAC)** → bật **Enable Reading + Enable Futures** *(tuyệt đối TẮT Withdrawals)*.\n" +
-        "4. **Chỉnh Vị thế 1 chiều:** Ở màn hình Futures bấm `...` → **Preferences → Position Mode** → chọn **One-Way Mode**.\n" +
+        "4. **Chuẩn hóa tài khoản Futures:** Ở màn hình Futures bấm `...` → **Preferences** → đặt **Position Mode = One-Way Mode**, **Asset Mode = Single-Asset Mode**, và **không giữ vị thế/lệnh chờ CROSS cũ** trên sàn (tránh lỗi -4048).\n" +
         "5. **Nạp vào TradeDNA:** Dán Key/Secret vào Két sắt API → **TÍCH ô `Sử dụng Binance Futures Testnet / Demo Trading`** → bấm **Mã hóa & Lưu Khóa** → chuyển `Chế độ` bên trái sang **LIVE** để chạy thử.\n\n" +
         "**C. Xử lý nhanh các mã lỗi thường gặp:**\n" +
         "• `-2008`: Sai môi trường Key (nhầm giữa Demo/Testnet và sàn Thật) • `-2015`: Sai API Key, sai IP Whitelist hoặc thiếu quyền Futures • `-1022`: Sai API Secret • `-1021`: Đồng hồ Windows lệch giờ (bấm Sync Time) • `-4048`: Mã đang kẹt vị thế Cross cũ trên sàn • `-4061`: Chưa chuyển sang One-Way Mode.",

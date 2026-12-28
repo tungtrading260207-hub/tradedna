@@ -93,6 +93,7 @@ interface AccountVerifyResult {
   walletBalance: number;
   availableBalance: number;
   isHedgeMode: boolean;
+  isMultiAssetMode?: boolean;
   bracketsCount: number;
   leverageMap: Record<string, number>;
   checkedAt: number;
@@ -1344,6 +1345,9 @@ export default function App() {
                             <span className={accountVerify.isHedgeMode ? "font-bold text-rose-400" : "text-sky-400"}>
                               Vị thế: {accountVerify.isHedgeMode ? "Hedge Mode (Cần chuyển sang 1 chiều!)" : "One-Way Mode (Hợp lệ)"}
                             </span>
+                            <span className={accountVerify.isMultiAssetMode ? "font-bold text-rose-400" : "text-sky-400"}>
+                              Tài sản: {accountVerify.isMultiAssetMode ? "Multi-Assets (Cần chuyển Single-Asset!)" : "Single-Asset (Hợp lệ)"}
+                            </span>
                             <span className="text-muted-foreground">
                               Đòn bẩy thật: {accountVerify.bracketsCount} mã
                             </span>
@@ -1384,8 +1388,10 @@ export default function App() {
                         <code className="text-foreground">Restrict access to trusted IPs</code> theo IP mạng hiện tại; nếu dùng IP động có thể chọn Unrestricted nhưng Binance yêu cầu gia hạn định kỳ đối với quyền Futures).
                       </li>
                       <li>
-                        Mở <strong className="text-foreground">Binance Futures → Cài đặt (Preferences) → Position Mode</strong> và chọn{" "}
-                        <strong className="text-sky-400">One-Way Mode (Một chiều)</strong>, sau đó dán Key vào trên → bấm{" "}
+                        Mở <strong className="text-foreground">Binance Futures → Cài đặt (Preferences)</strong>: chọn{" "}
+                        <strong className="text-sky-400">Position Mode = One-Way Mode (Một chiều)</strong>,{" "}
+                        <strong className="text-sky-400">Asset Mode = Single-Asset Mode (Đơn tài sản)</strong>, và{" "}
+                        <strong className="text-amber-400">không giữ vị thế/lệnh chờ CROSS cũ</strong> (tránh lỗi -4048 khi bot ép Isolated). Sau đó dán Key vào trên → bấm{" "}
                         <strong className="text-primary">Mã hóa & Lưu Khóa</strong>.
                       </li>
                     </ol>

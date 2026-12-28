@@ -35,6 +35,7 @@ export interface AccountVerifyResult {
   walletBalance: number;
   availableBalance: number;
   isHedgeMode: boolean;
+  isMultiAssetMode?: boolean;
   bracketsCount: number;
   leverageMap: Record<string, number>;
   checkedAt: number;
@@ -151,6 +152,19 @@ export class BinanceTradeClient {
     return map;
   }
 
+  async fetchIsMultiAssetMode(creds: BinanceTradeCredentials): Promise<boolean> {
+    try {
+      const data = await this.signedRequest<{ multiAssetsMargin?: boolean }>(
+        creds,
+        "GET",
+        "/fapi/v1/multiAssetsMargin"
+      );
+      return Boolean(data?.multiAssetsMargin);
+    } catch {
+      return false;
+    }
+  }
+
   async verifyAccountConnection(creds: BinanceTradeCredentials): Promise<AccountVerifyResult> {
     const checkedAt = Date.now();
     const candidates = creds.testnet
@@ -163,9 +177,10 @@ export class BinanceTradeClient {
         this.testnetBaseUrlByKey.set(creds.apiKey, baseUrl);
       }
       try {
-        const [bal, isHedgeMode, leverageMap] = await Promise.all([
+        const [bal, isHedgeMode, isMultiAssetMode, leverageMap] = await Promise.all([
           this.fetchUsdtBalanceDetails(creds),
           this.fetchIsHedgeMode(creds),
+          this.fetchIsMultiAssetMode(creds),
           this.fetchLeverageBrackets(creds),
         ]);
         return {
@@ -174,6 +189,7 @@ export class BinanceTradeClient {
           walletBalance: Math.round(bal.walletBalance * 100) / 100,
           availableBalance: Math.round(bal.availableBalance * 100) / 100,
           isHedgeMode,
+          isMultiAssetMode,
           bracketsCount: Object.keys(leverageMap).length,
           leverageMap,
           checkedAt,
