@@ -21,12 +21,15 @@ export interface DesktopApiBridge {
   getVaultStatus: () => Promise<unknown>;
   saveVaultCredentials: (input: { apiKey: string; apiSecret: string; testnet?: boolean }) => Promise<unknown>;
   clearVaultCredentials: () => Promise<unknown>;
+  verifyVaultConnection: () => Promise<unknown>;
+  getLeverageBrackets: () => Promise<Record<string, number>>;
   onEngineStatus: (callback: (status: unknown) => void) => () => void;
   onMarketSnapshot: (callback: (snap: unknown) => void) => () => void;
   onForecastSnapshot: (callback: (forecast: unknown) => void) => () => void;
   onExecutionSnapshot: (callback: (exec: unknown) => void) => () => void;
   onLivePrices: (callback: (data: unknown) => void) => () => void;
   onSingleAnalysisPush: (callback: (bundle: unknown) => void) => () => void;
+  onAccountVerifyPush: (callback: (res: unknown) => void) => () => void;
 }
 
 const api: DesktopApiBridge = {
@@ -50,6 +53,8 @@ const api: DesktopApiBridge = {
   getVaultStatus: () => ipcRenderer.invoke("vault:status"),
   saveVaultCredentials: (input) => ipcRenderer.invoke("vault:save", input),
   clearVaultCredentials: () => ipcRenderer.invoke("vault:clear"),
+  verifyVaultConnection: () => ipcRenderer.invoke("vault:verify"),
+  getLeverageBrackets: () => ipcRenderer.invoke("execution:leverage-brackets"),
   onEngineStatus: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload);
     ipcRenderer.on("engine:status-push", listener);
@@ -79,6 +84,11 @@ const api: DesktopApiBridge = {
     const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload);
     ipcRenderer.on("analysis:single-push", listener);
     return () => ipcRenderer.removeListener("analysis:single-push", listener);
+  },
+  onAccountVerifyPush: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload);
+    ipcRenderer.on("vault:verify-push", listener);
+    return () => ipcRenderer.removeListener("vault:verify-push", listener);
   },
 };
 

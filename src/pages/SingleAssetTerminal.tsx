@@ -21,6 +21,7 @@ interface SingleAssetTerminalProps {
   riskPct: number;
   executionMode: "PAPER" | "LIVE";
   autoTradeEnabled: boolean;
+  leverageMap?: Record<string, number>;
   activePositions?: ActivePositionPreview[];
   loading: boolean;
   onChangeFocus: (symbol: string, interval: SingleAssetInterval) => void;
@@ -56,10 +57,14 @@ function formatCompact(v: number): string {
   return v.toFixed(1);
 }
 
-function getMaxLeverageForSymbol(symbol: string): number {
+function getMaxLeverageForSymbol(symbol: string, leverageMap?: Record<string, number>): { max: number; fromExchange: boolean } {
   const s = symbol.toUpperCase();
-  if (s === "BTCUSDT") return 150;
-  if (s === "ETHUSDT") return 125;
+  const exchangeMax = leverageMap?.[s];
+  if (typeof exchangeMax === "number" && Number.isFinite(exchangeMax) && exchangeMax >= 1) {
+    return { max: Math.round(exchangeMax), fromExchange: true };
+  }
+  if (s === "BTCUSDT") return { max: 150, fromExchange: false };
+  if (s === "ETHUSDT") return { max: 125, fromExchange: false };
   if (
     s === "SOLUSDT" ||
     s === "BNBUSDT" ||
@@ -70,9 +75,9 @@ function getMaxLeverageForSymbol(symbol: string): number {
     s === "LINKUSDT" ||
     s === "SUIUSDT"
   ) {
-    return 75;
+    return { max: 75, fromExchange: false };
   }
-  return 50;
+  return { max: 50, fromExchange: false };
 }
 
 function toneTextClass(tone: "BULLISH" | "BEARISH" | "NEUTRAL" | "CAUTION"): string {
@@ -98,6 +103,7 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
   riskPct,
   executionMode,
   autoTradeEnabled,
+  leverageMap,
   activePositions = [],
   loading,
   onChangeFocus,
@@ -124,17 +130,20 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
   const [hover3, setHover3] = useState<{ x: number; y: number; idx: number } | null>(null);
   const [hover4, setHover4] = useState<{ x: number; y: number; idx: number } | null>(null);
 
-  const maxLeverage = useMemo(
-    () => getMaxLeverageForSymbol(bundle?.symbol ?? symbolInput),
-    [bundle?.symbol, symbolInput]
+  const levMeta = useMemo(
+    () => getMaxLeverageForSymbol(bundle?.symbol ?? symbolInput, leverageMap),
+    [bundle?.symbol, symbolInput, leverageMap]
   );
+  const maxLeverage = levMeta.max;
+
+  useEffect(() => {
+    setLeverage((prev) => Math.min(prev, maxLeverage));
+  }, [maxLeverage]);
 
   useEffect(() => {
     if (bundle?.symbol) {
       setSymbolInput(bundle.symbol);
       setInterval(bundle.interval);
-      const nextMax = getMaxLeverageForSymbol(bundle.symbol);
-      setLeverage((prev) => Math.min(prev, nextMax));
     }
   }, [bundle?.symbol, bundle?.interval]);
 
@@ -1081,7 +1090,15 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
               {/* Đòn bẩy */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-muted-foreground">Đòn bẩy (Tối đa {maxLeverage}x)</span>
+                  <span className="text-muted-foreground">
+                    Đòn bẩy (Tối đa {maxLeverage}x{" "}
+                    {levMeta.fromExchange ? (
+                      <span className="text-emerald-400">• Sàn thật</span>
+                    ) : (
+                      <span>• Ước lượng</span>
+                    )}
+                    )
+                  </span>
                   <span className="font-mono font-bold text-primary">{leverage}x</span>
                 </div>
                 <input

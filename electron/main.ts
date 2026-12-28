@@ -152,19 +152,35 @@ function createTray(): void {
   });
 }
 
+let workerInitOk = false;
+let workerCrashCount = 0;
+let lastWorkerStderr = "";
+
 function startWorker(): void {
   const unpackedWorker = path.join(process.resourcesPath || "", "app.asar.unpacked/dist-electron/worker.cjs");
   const workerPath = fs.existsSync(unpackedWorker)
     ? unpackedWorker
     : path.join(__dirname, "worker.cjs");
   const dbPath = path.join(app.getPath("userData"), "tradedna-desktop.sqlite");
+  workerInitOk = false;
+  lastWorkerStderr = "";
 
   engineWorker = utilityProcess.fork(workerPath, [], {
     serviceName: "tradedna-engine-worker",
+    stdio: "pipe",
+  });
+
+  engineWorker.stdout?.on("data", (chunk) => {
+    lastWorkerStderr = (lastWorkerStderr + chunk.toString()).slice(-3000);
+  });
+  engineWorker.stderr?.on("data", (chunk) => {
+    lastWorkerStderr = (lastWorkerStderr + chunk.toString()).slice(-3000);
   });
 
   engineWorker.on("message", (msg: { type: string; payload?: unknown }) => {
     if (msg.type === "INIT_OK") {
+      workerInitOk = true;
+      workerCrashCount = 0;
       resolvePending("INIT_OK", msg.payload);
       if (vault) {
         engineWorker?.postMessage({ type: "SET_CREDENTIALS", payload: vault.loadCredentials() });
@@ -189,6 +205,12 @@ function startWorker(): void {
       mainWindow?.webContents.send("analysis:single-push", msg.payload);
     } else if (msg.type === "TRADABLE_SYMBOLS") {
       resolvePending("TRADABLE_SYMBOLS", msg.payload);
+    } else if (msg.type === "ACCOUNT_VERIFY_RESULT") {
+      resolvePending("ACCOUNT_VERIFY_RESULT", msg.payload);
+    } else if (msg.type === "ACCOUNT_VERIFY_PUSH") {
+      mainWindow?.webContents.send("vault:verify-push", msg.payload);
+    } else if (msg.type === "LEVERAGE_BRACKETS") {
+      resolvePending("LEVERAGE_BRACKETS", msg.payload);
     } else if (msg.type === "EXECUTION_SNAPSHOT") {
       resolvePending("EXECUTION_SNAPSHOT", msg.payload);
     } else if (msg.type === "EXECUTION_SNAPSHOT_PUSH") {
@@ -210,7 +232,26 @@ function startWorker(): void {
 
   engineWorker.on("exit", (code) => {
     if (!isQuitting) {
-      console.error(`[Main] Worker thoát bất thường (code=${code}). Tự khởi động lại sau 3s...`);
+      if (!workerInitOk) {
+        workerCrashCount += 1;
+      }
+      console.error(`[Main] Worker thoát bất thường (code=${code}, crashCount=${workerCrashCount}).`);
+      if (workerCrashCount >= 3) {
+        try {
+          fs.writeFileSync(
+            path.join(app.getPath("userData"), "worker-crash.log"),
+            `code=${code}\n${lastWorkerStderr}`,
+            "utf8"
+          );
+        } catch {
+          // ignore
+        }
+        dialog.showErrorBox(
+          "TradeDNA — Lỗi tiến trình nền",
+          `Tiến trình Worker không thể khởi động (mã thoát ${code}).\n${lastWorkerStderr.slice(-600) || "Không có chi tiết stderr."}`
+        );
+        return;
+      }
       setTimeout(() => {
         if (!isQuitting) startWorker();
       }, 3000);
@@ -266,6 +307,12 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle("vault:status", () => vault?.getPublicStatus());
+  ipcMain.handle("vault:verify", () =>
+    requestWorker({ type: "VERIFY_CREDENTIALS" }, "ACCOUNT_VERIFY_RESULT")
+  );
+  ipcMain.handle("execution:leverage-brackets", () =>
+    requestWorker({ type: "GET_LEVERAGE_BRACKETS" }, "LEVERAGE_BRACKETS")
+  );
   ipcMain.handle("vault:save", (_e, input: { apiKey: string; apiSecret: string; testnet?: boolean }) => {
     const res = vault?.saveCredentials(input);
     engineWorker?.postMessage({ type: "SET_CREDENTIALS", payload: vault?.loadCredentials() ?? null });

@@ -87,6 +87,18 @@ interface VaultStatus {
   updatedAt: number | null;
 }
 
+interface AccountVerifyResult {
+  ok: boolean;
+  testnet: boolean;
+  walletBalance: number;
+  availableBalance: number;
+  isHedgeMode: boolean;
+  bracketsCount: number;
+  leverageMap: Record<string, number>;
+  checkedAt: number;
+  error?: string;
+}
+
 interface CleanAssetItem {
   symbol: string;
   sector: string;
@@ -263,11 +275,14 @@ declare global {
         testnet?: boolean;
       }) => Promise<VaultStatus>;
       clearVaultCredentials: () => Promise<VaultStatus>;
+      verifyVaultConnection: () => Promise<AccountVerifyResult>;
+      getLeverageBrackets: () => Promise<Record<string, number>>;
       onEngineStatus: (cb: (status: EngineStatus) => void) => () => void;
       onMarketSnapshot: (cb: (snap: MarketMonitorSnapshot) => void) => () => void;
       onForecastSnapshot: (cb: (forecast: ForecastSnapshot) => void) => () => void;
       onExecutionSnapshot: (cb: (exec: ExecutionSnapshot) => void) => () => void;
       onSingleAnalysisPush: (cb: (bundle: SingleAssetAnalysisBundle) => void) => () => void;
+      onAccountVerifyPush: (cb: (res: AccountVerifyResult | null) => void) => () => void;
       onLivePrices: (
         cb: (data: {
           prices: Record<string, { p: number; c: number }>;
@@ -315,6 +330,8 @@ export default function App() {
   const [dbStats, setDbStats] = useState<DbStats | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [vault, setVault] = useState<VaultStatus | null>(null);
+  const [accountVerify, setAccountVerify] = useState<AccountVerifyResult | null>(null);
+  const [verifyingVault, setVerifyingVault] = useState(false);
   const [market, setMarket] = useState<MarketMonitorSnapshot | null>(null);
   const [forecast, setForecast] = useState<ForecastSnapshot | null>(null);
   const [executionSnap, setExecutionSnap] = useState<ExecutionSnapshot | null>(null);
@@ -370,6 +387,13 @@ export default function App() {
     setDbStats(stats);
     setLogs(recentLogs);
     setVault(v);
+    if (v?.hasKeys) {
+      void api.verifyVaultConnection().then((vr) => {
+        if (vr) setAccountVerify(vr);
+      });
+    } else {
+      setAccountVerify(null);
+    }
     if (snap) setMarket(snap);
     if (fc) setForecast(fc);
     if (ex) setExecutionSnap(ex);
@@ -397,6 +421,9 @@ export default function App() {
       setSingleAnalysis(bundle);
       setSingleLoading(false);
     });
+    const unsubVerify = api.onAccountVerifyPush((vr) => {
+      setAccountVerify(vr);
+    });
     const unsubLive = api.onLivePrices((data) => {
       setLivePrices(data.prices);
       if (data.executionSnapshot) {
@@ -419,6 +446,7 @@ export default function App() {
       unsubForecast();
       unsubExec();
       unsubSingle();
+      unsubVerify();
       unsubLive();
     };
   }, [refreshAll]);
@@ -486,6 +514,28 @@ export default function App() {
     }
   };
 
+  const handleVerifyVault = async () => {
+    if (!window.desktopApi) return;
+    setVerifyingVault(true);
+    try {
+      const res = await window.desktopApi.verifyVaultConnection();
+      setAccountVerify(res);
+      if (res.ok) {
+        setNotice({
+          type: "ok",
+          text: `Kết nối Binance ${res.testnet ? "Testnet" : "LIVE"} thành công! Tổng ví: $${res.walletBalance} | Đã nạp ${res.bracketsCount} cặp đòn bẩy thật.`,
+        });
+      } else {
+        setNotice({
+          type: "err",
+          text: `Xác thực khóa thất bại: ${res.error ?? "Không kết nối được Binance."}`,
+        });
+      }
+    } finally {
+      setVerifyingVault(false);
+    }
+  };
+
   const handleSaveVault = async () => {
     if (!window.desktopApi) return;
     try {
@@ -497,7 +547,8 @@ export default function App() {
       setVault(next);
       setApiKeyInput("");
       setApiSecretInput("");
-      setNotice({ type: "ok", text: "Đã mã hóa DPAPI và lưu API Key Binance an toàn trên PC." });
+      setNotice({ type: "ok", text: "Đã lưu khóa cục bộ. Đang kiểm tra kết nối thật với Binance..." });
+      void handleVerifyVault();
     } catch (err) {
       setNotice({ type: "err", text: err instanceof Error ? err.message : "Không thể lưu API Key." });
     }
@@ -507,6 +558,7 @@ export default function App() {
     if (!window.desktopApi) return;
     const next = await window.desktopApi.clearVaultCredentials();
     setVault(next);
+    setAccountVerify(null);
     setNotice({ type: "ok", text: "Đã xóa khóa API khỏi két sắt cục bộ." });
   };
 
@@ -1206,7 +1258,7 @@ export default function App() {
                     <span>Sử dụng Binance Futures Testnet</span>
                   </label>
 
-                  <div className="flex gap-3 pt-2">
+                  <div className="flex flex-wrap gap-2 pt-2">
                     <button
                       onClick={() => void handleSaveVault()}
                       className="flex-1 rounded-lg bg-gradient-gold py-2.5 font-bold text-primary-foreground shadow-gold transition hover:opacity-95"
@@ -1214,14 +1266,60 @@ export default function App() {
                       Mã hóa & Lưu Khóa
                     </button>
                     {vault?.hasKeys && (
-                      <button
-                        onClick={() => void handleClearVault()}
-                        className="rounded-lg border border-rose-500/40 bg-transparent px-4 py-2.5 font-semibold text-rose-400 hover:border-rose-400"
-                      >
-                        Xóa khóa
-                      </button>
+                      <>
+                        <button
+                          onClick={() => void handleVerifyVault()}
+                          disabled={verifyingVault}
+                          className="rounded-lg border border-sky-500/50 bg-transparent px-3.5 py-2.5 font-semibold text-sky-400 hover:border-sky-400 disabled:opacity-50"
+                        >
+                          {verifyingVault ? "Đang kiểm tra..." : "Kiểm tra kết nối"}
+                        </button>
+                        <button
+                          onClick={() => void handleClearVault()}
+                          className="rounded-lg border border-rose-500/40 bg-transparent px-3.5 py-2.5 font-semibold text-rose-400 hover:border-rose-400"
+                        >
+                          Xóa khóa
+                        </button>
+                      </>
                     )}
                   </div>
+
+                  {vault?.hasKeys && accountVerify && (
+                    <div
+                      className={`mt-3 rounded-lg border bg-transparent p-3 font-mono text-[11px] ${
+                        accountVerify.ok ? "border-emerald-500/40" : "border-rose-500/40"
+                      }`}
+                    >
+                      {accountVerify.ok ? (
+                        <div className="space-y-1">
+                          <div className="font-bold text-emerald-400">
+                            Đã xác thực Binance Futures ({accountVerify.testnet ? "TESTNET" : "TÀI KHOẢN THẬT"})
+                          </div>
+                          <div className="flex flex-wrap gap-4 text-foreground">
+                            <span>
+                              Tổng ví: <strong className="text-primary">${accountVerify.walletBalance.toLocaleString("en-US")}</strong>
+                            </span>
+                            <span>
+                              Khả dụng: <strong className="text-emerald-400">${accountVerify.availableBalance.toLocaleString("en-US")}</strong>
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-3 text-[10px]">
+                            <span className={accountVerify.isHedgeMode ? "font-bold text-rose-400" : "text-sky-400"}>
+                              Vị thế: {accountVerify.isHedgeMode ? "Hedge Mode (Cần chuyển sang 1 chiều!)" : "One-Way Mode (Hợp lệ)"}
+                            </span>
+                            <span className="text-muted-foreground">
+                              Đòn bẩy thật: {accountVerify.bracketsCount} mã
+                            </span>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="text-rose-400">
+                          <div className="font-bold">Chưa kết nối được tài khoản Binance:</div>
+                          <div className="mt-0.5 text-[10px]">{accountVerify.error}</div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -1695,6 +1793,7 @@ export default function App() {
               riskPct={config?.riskPct ?? 2}
               executionMode={executionSnap?.mode ?? config?.executionMode ?? "PAPER"}
               autoTradeEnabled={Boolean(config?.autoTradeEnabled)}
+              leverageMap={accountVerify?.ok ? accountVerify.leverageMap : undefined}
               activePositions={
                 executionSnap && singleAnalysis
                   ? executionSnap.openOrders

@@ -2,7 +2,11 @@ import type { CircuitBreaker } from "../core/circuitBreaker";
 import type { ForecastRankingItem, ForecastSnapshot } from "../forecast/multiTimeframeEngine";
 import type { SymbolExchangeSpec } from "../market/binanceFapi";
 import type { LocalDatabase, OrderRecord, RiskAndEngineConfig } from "../storage/sqlite";
-import { BinanceTradeClient, type BinanceTradeCredentials } from "./binanceTradeClient";
+import {
+  BinanceTradeClient,
+  type AccountVerifyResult,
+  type BinanceTradeCredentials,
+} from "./binanceTradeClient";
 
 export interface ExecutionSnapshot {
   mode: "PAPER" | "LIVE";
@@ -55,6 +59,8 @@ export class ExecutionEngine {
   private credentials: BinanceTradeCredentials | null = null;
   private liveBalanceCache = 0;
   private liveWalletBalanceCache: number | null = null;
+  private leverageBracketsCache: Record<string, number> = {};
+  private lastAccountVerify: AccountVerifyResult | null = null;
   private usdtVndRate = 25_500;
   private symbolSpecs = new Map<string, SymbolExchangeSpec>();
   private readonly livePnlCache = new Map<string, number>();
@@ -72,6 +78,52 @@ export class ExecutionEngine {
 
   setCredentials(creds: BinanceTradeCredentials | null): void {
     this.credentials = creds;
+    if (!creds) {
+      this.leverageBracketsCache = {};
+      this.lastAccountVerify = null;
+    }
+  }
+
+  getLeverageBrackets(): Record<string, number> {
+    return this.leverageBracketsCache;
+  }
+
+  getLastAccountVerify(): AccountVerifyResult | null {
+    return this.lastAccountVerify;
+  }
+
+  async verifyCredentials(credsOverride?: BinanceTradeCredentials | null): Promise<AccountVerifyResult> {
+    const target = credsOverride ?? this.credentials;
+    if (!target) {
+      return {
+        ok: false,
+        testnet: false,
+        walletBalance: 0,
+        availableBalance: 0,
+        isHedgeMode: false,
+        bracketsCount: 0,
+        leverageMap: {},
+        checkedAt: Date.now(),
+        error: "Chưa nạp API Key vào Két sắt.",
+      };
+    }
+    const res = await this.tradeClient.verifyAccountConnection(target);
+    this.lastAccountVerify = res;
+    if (res.ok) {
+      this.liveBalanceCache = res.availableBalance;
+      this.liveWalletBalanceCache = res.walletBalance;
+      if (Object.keys(res.leverageMap).length > 0) {
+        this.leverageBracketsCache = res.leverageMap;
+      }
+      this.db.appendLog(
+        "INFO",
+        "execution",
+        `[Binance] Xác thực API Key thành công (${res.testnet ? "Testnet" : "Live"}): Tổng ví $${res.walletBalance} | Khả dụng $${res.availableBalance} | ${res.bracketsCount} cặp đòn bẩy.`
+      );
+    } else {
+      this.db.appendLog("WARN", "execution", `[Binance] Xác thực API Key thất bại: ${res.error ?? "Không rõ"}`);
+    }
+    return res;
   }
 
   setSymbolSpecs(specs: Map<string, SymbolExchangeSpec>): void {

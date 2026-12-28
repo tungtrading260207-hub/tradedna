@@ -19,6 +19,8 @@ type WorkerInboundMessage =
   | { type: "SET_FOCUSED_ASSET"; symbol: string; interval: SingleAssetInterval }
   | { type: "GET_TRADABLE_SYMBOLS" }
   | { type: "SET_CREDENTIALS"; payload: BinanceTradeCredentials | null }
+  | { type: "VERIFY_CREDENTIALS" }
+  | { type: "GET_LEVERAGE_BRACKETS" }
   | { type: "GET_EXECUTION_SNAPSHOT" }
   | { type: "PLACE_ORDER"; payload: PlaceOrderInput }
   | { type: "CLOSE_ORDER"; clientOrderId: string; reason?: string }
@@ -324,6 +326,31 @@ if (parentPort) {
           break;
         case "SET_CREDENTIALS":
           execution?.setCredentials(msg.payload);
+          if (msg.payload && execution) {
+            void execution.verifyCredentials(msg.payload).then((res) => {
+              post({ type: "ACCOUNT_VERIFY_PUSH", payload: res });
+            });
+          } else {
+            post({ type: "ACCOUNT_VERIFY_PUSH", payload: null });
+          }
+          break;
+        case "VERIFY_CREDENTIALS":
+          if (execution) {
+            void execution.verifyCredentials().then((res) => {
+              post({ type: "ACCOUNT_VERIFY_RESULT", payload: res });
+            });
+          } else {
+            post({
+              type: "ACCOUNT_VERIFY_RESULT",
+              payload: { ok: false, error: "Engine chưa sẵn sàng." },
+            });
+          }
+          break;
+        case "GET_LEVERAGE_BRACKETS":
+          post({
+            type: "LEVERAGE_BRACKETS",
+            payload: execution?.getLeverageBrackets() ?? {},
+          });
           break;
         case "GET_EXECUTION_SNAPSHOT":
           post({

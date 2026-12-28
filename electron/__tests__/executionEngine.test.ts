@@ -723,4 +723,37 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
     expect(bundle!.chiefVerdict.suggestedPlan.entryPrice).toBeGreaterThan(0);
     expect(bundle!.chiefVerdict.suggestedPlan.stopLoss).toBeGreaterThan(0);
   });
+
+  it("Xác thực API Key & Nạp trần đòn bẩy thật (verifyCredentials) cập nhật số dư ví & leverageMap", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tradedna-verify-"));
+    tempDirs.push(tmpDir);
+    const db = new LocalDatabase(path.join(tmpDir, "test.sqlite"));
+    try {
+      const mockTradeClient = {
+        verifyAccountConnection: async () => ({
+          ok: true,
+          testnet: false,
+          walletBalance: 1250.5,
+          availableBalance: 1100.25,
+          isHedgeMode: false,
+          bracketsCount: 2,
+          leverageMap: { BTCUSDT: 125, MYXUSDT: 20 },
+          checkedAt: Date.now(),
+        }),
+      } as unknown as import("../execution/binanceTradeClient").BinanceTradeClient;
+
+      const engine = new ExecutionEngine(
+        db,
+        new CircuitBreaker({ name: "verify-test", failureThreshold: 3, cooldownMs: 10_000 }),
+        mockTradeClient
+      );
+      const res = await engine.verifyCredentials({ apiKey: "k", apiSecret: "s", testnet: false });
+      expect(res.ok).toBe(true);
+      expect(res.walletBalance).toBe(1250.5);
+      expect(engine.getLeverageBrackets().BTCUSDT).toBe(125);
+      expect(engine.getLeverageBrackets().MYXUSDT).toBe(20);
+    } finally {
+      db.close();
+    }
+  });
 });
