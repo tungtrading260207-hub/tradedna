@@ -401,6 +401,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (vault) {
+      setTestnetInput(Boolean(vault.testnet));
+    }
+  }, [vault?.hasKeys, vault?.testnet]);
+
+  useEffect(() => {
     void refreshAll();
     const api = window.desktopApi;
     if (!api) return;
@@ -780,11 +786,17 @@ export default function App() {
             <span
               className={`rounded border px-2 py-0.5 text-[11px] font-semibold bg-transparent ${
                 config?.executionMode === "LIVE"
-                  ? "border-amber-500/40 text-amber-400"
+                  ? vault?.testnet || accountVerify?.testnet
+                    ? "border-sky-500/50 text-sky-400"
+                    : "border-amber-500/40 text-amber-400"
                   : "border-sky-500/40 text-sky-400"
               }`}
             >
-              {config?.executionMode ?? "PAPER"}
+              {config?.executionMode === "LIVE"
+                ? vault?.testnet || accountVerify?.testnet
+                  ? "LIVE • DEMO/TESTNET"
+                  : "LIVE • THẬT"
+                : config?.executionMode ?? "PAPER"}
             </span>
             <button
               onClick={() => void handleToggleAutoTrade()}
@@ -1133,7 +1145,11 @@ export default function App() {
                       className="rounded-lg border border-border bg-input px-3 py-1.5 text-foreground focus:border-primary focus:outline-none"
                     >
                       <option value="PAPER">PAPER (Giả lập an toàn)</option>
-                      <option value="LIVE">LIVE (Binance Futures Thật)</option>
+                      <option value="LIVE">
+                        {vault?.hasKeys && vault.testnet
+                          ? "LIVE (Testnet / Demo Tiền ảo)"
+                          : "LIVE (Binance Futures Thật)"}
+                      </option>
                     </select>
                   </label>
 
