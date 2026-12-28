@@ -1284,4 +1284,73 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
       db.close();
     }
   });
+
+  it("closeAllOrders (PAPER/LIVE) tiếp tục đóng các lệnh sau ngay cả khi 1 lệnh đầu gặp lỗi", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tradedna-closeall-"));
+    tempDirs.push(tmpDir);
+    const db = new LocalDatabase(path.join(tmpDir, "test.sqlite"));
+    try {
+      const closedOnExchange: string[] = [];
+      const mockTradeClient = {
+        fetchUsdtBalanceDetails: async () => ({ walletBalance: 5000, availableBalance: 5000 }),
+        fetchIsHedgeMode: async () => false,
+        ensureIsolatedAndLeverage: async () => {},
+        fetchOpenOrders: async () => [],
+        fetchOpenPositionsRisk: async () => [
+          {
+            symbol: "IDUSDT",
+            positionAmt: -1000,
+            entryPrice: 0.02,
+            markPrice: 0.019,
+            unRealizedProfit: 1,
+            leverage: 10,
+            liquidationPrice: 0.022,
+          },
+        ],
+        fetchRecentNetIncome: async () => 10,
+        cancelAllOpenOrders: async () => {},
+        placeOrderWithSlTp: async (_creds: unknown, req: { entryPrice: number; qty: number }) => ({
+          exchangeOrderId: "700",
+          filledPrice: req.entryPrice,
+          filledQty: req.qty,
+        }),
+        closePositionMarket: async (_creds: unknown, symbol: string) => {
+          if (symbol === "IDUSDT") {
+            throw new Error("Cầu dao [BINANCE_TRADE] đang NGẮT");
+          }
+          closedOnExchange.push(symbol);
+        },
+      } as unknown as import("../execution/binanceTradeClient").BinanceTradeClient;
+
+      const engine = new ExecutionEngine(
+        db,
+        new CircuitBreaker({ name: "closeall-test", failureThreshold: 5, cooldownMs: 10_000 }),
+        mockTradeClient
+      );
+      const liveCfg = { ...DEFAULT_ENGINE_CONFIG, executionMode: "LIVE" as const };
+      engine.setCredentials({ apiKey: "k", apiSecret: "s", testnet: true });
+      await engine.refreshLiveBalanceIfNeeded(liveCfg);
+
+      await engine.placeOrder(
+        { symbol: "IDUSDT", sector: "WEB3", side: "SHORT", entryPrice: 0.02, slPrice: 0.021, tpPrice: 0.018, leverage: 10, orderType: "MARKET" },
+        liveCfg
+      );
+      await engine.placeOrder(
+        { symbol: "ETHUSDT", sector: "L1", side: "SHORT", entryPrice: 2000, slPrice: 2100, tpPrice: 1800, leverage: 10, orderType: "MARKET" },
+        liveCfg
+      );
+
+      await expect(
+        engine.closeAllOrders(new Map([["IDUSDT", 0.019], ["ETHUSDT", 1950]]), "Đóng tất cả", liveCfg)
+      ).rejects.toThrow("Đã đóng 1/2 lệnh");
+
+      // Dù IDUSDT lỗi, ETHUSDT vẫn phải được đóng sạch!
+      expect(closedOnExchange).toContain("ETHUSDT");
+      const orders = db.getOrders(10);
+      expect(orders.find((o) => o.symbol === "ETHUSDT")?.status).toBe("CLOSED");
+      expect(orders.find((o) => o.symbol === "IDUSDT")?.status).toBe("ACTIVE");
+    } finally {
+      db.close();
+    }
+  });
 });

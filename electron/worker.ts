@@ -79,8 +79,8 @@ const fapiCircuit = new CircuitBreaker({
 
 const tradeCircuit = new CircuitBreaker({
   name: "BINANCE_TRADE",
-  failureThreshold: 3,
-  cooldownMs: 30_000,
+  failureThreshold: 6,
+  cooldownMs: 10_000,
 });
 
 function post(msg: unknown): void {

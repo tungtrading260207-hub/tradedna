@@ -361,6 +361,7 @@ export default function App() {
   const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [confirmCloseAll, setConfirmCloseAll] = useState(false);
+  const [closingAll, setClosingAll] = useState(false);
   const [paperResetOpen, setPaperResetOpen] = useState(false);
   const [paperCapInput, setPaperCapInput] = useState("10000");
 
@@ -608,19 +609,25 @@ export default function App() {
   };
 
   const handleCloseAllOrders = async () => {
-    if (!window.desktopApi) return;
+    if (!window.desktopApi || closingAll) return;
     if (!confirmCloseAll) {
       setConfirmCloseAll(true);
-      setTimeout(() => setConfirmCloseAll(false), 4000);
+      setTimeout(() => setConfirmCloseAll(false), 5000);
       return;
     }
     setConfirmCloseAll(false);
-    const res = await window.desktopApi.closeAllOrders("Đóng tất cả trên UI");
-    if (res.ok) {
-      if (res.snapshot) setExecutionSnap(res.snapshot);
-      setNotice({ type: "ok", text: "Đã đóng & đồng bộ toàn bộ vị thế / lệnh chờ." });
-    } else {
-      setNotice({ type: "err", text: res.error ?? "Lỗi khi đóng tất cả lệnh." });
+    setClosingAll(true);
+    try {
+      const res = await window.desktopApi.closeAllOrders("Đóng tất cả trên UI");
+      await refreshAll();
+      if (res.ok) {
+        if (res.snapshot) setExecutionSnap(res.snapshot);
+        setNotice({ type: "ok", text: "Đã đóng & đồng bộ toàn bộ vị thế / lệnh chờ." });
+      } else {
+        setNotice({ type: "err", text: res.error ?? "Lỗi khi đóng tất cả lệnh." });
+      }
+    } finally {
+      setClosingAll(false);
     }
   };
 
@@ -2164,14 +2171,17 @@ export default function App() {
                   </h3>
                   {(executionSnap?.openOrders ?? []).length > 0 && (
                     <button
+                      disabled={closingAll}
                       onClick={() => void handleCloseAllOrders()}
-                      className={`rounded border px-3 py-1 text-[11px] font-bold transition ${
+                      className={`rounded border px-3 py-1 text-[11px] font-bold transition disabled:opacity-50 ${
                         confirmCloseAll
                           ? "border-rose-400 bg-rose-500/20 text-rose-300"
                           : "border-rose-500/50 bg-transparent text-rose-400 hover:border-rose-400"
                       }`}
                     >
-                      {confirmCloseAll
+                      {closingAll
+                        ? "Đang đóng toàn bộ..."
+                        : confirmCloseAll
                         ? `Xác nhận đóng hết ${executionSnap?.openOrders.length ?? 0} lệnh?`
                         : `Đóng tất cả (${executionSnap?.openOrders.length ?? 0})`}
                     </button>

@@ -964,9 +964,18 @@ export class ExecutionEngine {
       .getOrders(200)
       .filter((o) => o.mode === config.executionMode && (o.status === "ACTIVE" || o.status === "PENDING"));
 
+    let closedCount = 0;
+    const failedDetails: string[] = [];
+
     for (const ord of openOrders) {
       const curPrice = priceMap.get(ord.symbol) ?? ord.entryPrice;
-      await this.closeOrCancelOrder(ord.clientOrderId, curPrice, reason, config);
+      try {
+        await this.closeOrCancelOrder(ord.clientOrderId, curPrice, reason, config);
+        closedCount++;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        failedDetails.push(`${ord.symbol}: ${msg}`);
+      }
     }
 
     if (config.executionMode === "LIVE" && this.credentials) {
@@ -974,10 +983,16 @@ export class ExecutionEngine {
       await this.refreshLiveBalanceIfNeeded(config);
     }
 
+    if (failedDetails.length > 0) {
+      const errSummary = `[${config.executionMode}] Đã đóng ${closedCount}/${openOrders.length} lệnh. Chưa đóng được: ${failedDetails.join(" | ")}`;
+      this.db.appendLog("ERROR", "execution", errSummary);
+      throw new Error(errSummary);
+    }
+
     this.db.appendLog(
       "WARN",
       "execution",
-      `[${config.executionMode}] Đã thực thi Đóng tất cả (${openOrders.length} lệnh): ${reason}`
+      `[${config.executionMode}] Đã thực thi Đóng tất cả (${closedCount} lệnh): ${reason}`
     );
     return this.getSnapshot(config);
   }
