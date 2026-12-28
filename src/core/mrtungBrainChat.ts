@@ -412,7 +412,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
   const isSystemOrTroubleshoot =
     !explicitSymbol &&
     (isGlossaryQuery ||
-      /(tai sao.*(tien|vi|bi tru|khong thay|khong vao|khong dat|loi|bao tri|he thong)|mat tien|hut tien|lech so du|khong khop|treo 35s|websocket|ws-fapi|-4005|-4120|-2015|-2008|-4048|-4061|bao tri|sua loi|tat cuong buc|mat dien|tat app|lay key|tao key|tao api|api key|huong dan|phan tich ma|tradingview|bat dau|nguoi moi|toi uu nhat|van hanh|van khong duoc|van loi|truong hop [1-4]|so [1-4]|buoc [1-5])/.test(
+      /(tai sao.*(tien|vi|bi tru|khong thay|khong (tu dong )?(vao|dat|mo|khop)|loi|bao tri|he thong|keo vang|auto)|khong (tu dong )?(vao|dat|mo|khop) lenh|mat tien|hut tien|lech so du|treo 35s|websocket|ws-fapi|-4005|-4120|-2015|-2008|-4048|-4061|bao tri|sua loi|tat cuong buc|mat dien|tat app|lay key|tao key|tao api|api key|huong dan|phan tich ma|tradingview|bat dau|nguoi moi|toi uu nhat|van hanh|van khong duoc|van loi|truong hop [1-4]|so [1-4]|buoc [1-5])/.test(
         norm
       ));
   const isDeepDive =
@@ -496,6 +496,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
   // 2. Hỏi về các lệnh đang mở / vị thế / tài khoản / rủi ro
   if (
     !explicitSymbol &&
+    !isSystemOrTroubleshoot &&
     /(lenh dang mo|vi the|pnl|loi lo|tai khoan|rui ro|kill switch|so du|giu lenh|dong lenh)/.test(norm)
   ) {
     const ex = ctx.execution;
@@ -566,6 +567,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
   // 3. Hỏi Kèo Vàng / Kèo ngon nhất lúc này
   if (
     !explicitSymbol &&
+    !isSystemOrTroubleshoot &&
     /(keo nao|keo ngon|keo vang|nen vao|mua con nao|short con nao|long con nao|top keo|goi y)/.test(norm)
   ) {
     const golden = ctx.forecastItems.filter(
@@ -613,6 +615,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
   // 4. Hỏi về Dòng tiền Ngành & Thị trường chung
   if (
     !explicitSymbol &&
+    !isSystemOrTroubleshoot &&
     /(nganh nao|dong tien|thi truong|leader|dan song|xu huong chung|sector)/.test(norm)
   ) {
     const m = ctx.market;
@@ -935,7 +938,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
   // 2F. Ma trận Xử lý Sự cố & Giải đáp hiện tượng thực tế cho Nhà đầu tư (Troubleshoot Matrix)
   if (
     !explicitSymbol &&
-    /(tai sao|sao lai|mat tien|hut tien|bi tru|lech so du|khong khop|hoang mang|khong thay lenh|khong vao lenh|khong dat lenh|dung im|treo 35s|websocket|ws-fapi|-4005|-4120|bao tri|sua loi|co phai loi)/.test(
+    /(tai sao|sao lai|mat tien|hut tien|bi tru|lech so du|khong khop|hoang mang|khong thay lenh|khong (tu dong )?(vao|dat|mo|khop) lenh|dung im|treo 35s|websocket|ws-fapi|-4005|-4120|bao tri|sua loi|co phai loi)/.test(
       norm
     )
   ) {

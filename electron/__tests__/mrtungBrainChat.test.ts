@@ -150,5 +150,13 @@ describe("MrTung Brain Chat Local", () => {
     const opsTermRes = askMrTungBrain("Reconcile và Full-Auto là gì?", sampleCtx);
     expect(opsTermRes.intent).toBe("GLOSSARY_GUIDE");
     expect(opsTermRes.text).toContain("Vận hành Hệ thống");
+
+    const goldenBlockRes = askMrTungBrain("tại sao đang kèo vàng mà hệ thống không tự động vào lệnh.", sampleCtx);
+    expect(goldenBlockRes.intent).toBe("TROUBLESHOOTING_MATRIX_GUIDE");
+    expect(goldenBlockRes.text).toContain("Full-Auto không vào lệnh");
+
+    const ksTermRes = askMrTungBrain("Kill-Switch là gì?", sampleCtx);
+    expect(ksTermRes.intent).toBe("GLOSSARY_GUIDE");
+    expect(ksTermRes.text).toContain("Kill-Switch");
   });
 });
