@@ -921,14 +921,14 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Bảng Trạng thái Đa tầng & Nhật ký hệ thống (Nền trong suốt, đổi màu chữ động) */}
-              <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
-                <div className="rounded-xl border border-border bg-transparent p-5 lg:col-span-2">
+              {/* Bảng Trạng thái Đa tầng & Nhật ký hệ thống (Nền trong suốt, giãn vừa khít màn hình) */}
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-5 lg:min-h-[460px] lg:h-[calc(100vh-270px)]">
+                <div className="flex flex-col rounded-xl border border-border bg-transparent p-5 lg:col-span-2">
                   <h3 className="mb-4 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-primary">
                     <Layers className="h-4 w-4" />
                     Trạng thái Kiến trúc Phễu 3 Tầng
                   </h3>
-                  <div className="space-y-3 text-xs">
+                  <div className="flex flex-1 flex-col justify-between space-y-2 text-xs">
                     <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
                       <span className="text-muted-foreground">Luồng giá WebSocket (1s)</span>
                       <span className={`font-semibold ${market?.wsConnected ? "text-emerald-400" : "text-amber-400"}`}>
@@ -1022,12 +1022,12 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-border bg-transparent p-5 lg:col-span-3">
+                <div className="flex flex-col overflow-hidden rounded-xl border border-border bg-transparent p-5 lg:col-span-3">
                   <h3 className="mb-4 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-primary">
                     <Terminal className="h-4 w-4" />
                     Nhật ký Hệ thống Cục bộ (SQLite)
                   </h3>
-                  <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1 font-mono text-[11px]">
+                  <div className="min-h-[260px] flex-1 space-y-1.5 overflow-y-auto pr-1 font-mono text-[11px]">
                     {logs.length === 0 ? (
                       <div className="text-muted-foreground">Chưa có nhật ký nào.</div>
                     ) : (

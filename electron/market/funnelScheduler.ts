@@ -763,11 +763,13 @@ export class FunnelScheduler {
         this.db.upsertCandlesBatch(dbBatch);
       }
 
-      const targetCheck = interval === "1d" || interval === "1h" ? 40 : 15;
-      const cleanTop = (this.lastFilterResult?.cleanAssets ?? []).slice(0, targetCheck);
-      state.syncedSymbols = cleanTop.filter(
-        (a) => (this.ringBuffers.get(`${a.symbol}:${interval}`)?.size ?? 0) >= 150
-      ).length;
+      let readyCount = 0;
+      for (const [key, rb] of this.ringBuffers.entries()) {
+        if (key.endsWith(`:${interval}`) && rb.size >= 150) {
+          readyCount++;
+        }
+      }
+      state.syncedSymbols = readyCount;
       state.lastSyncAt = Date.now();
     } finally {
       state.inProgress = false;
