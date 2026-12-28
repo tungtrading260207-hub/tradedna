@@ -2581,6 +2581,16 @@ export default function App() {
                                 Mở lúc: {formatTime(o.createdAt)}{" "}
                                 {liqPriceVal > 0 ? `• Liq: ${formatMicroPrice(liqPriceVal, o.entryPrice)}` : ""}{" "}
                                 {entryFeeText ? `• ${entryFeeText}` : ""}
+                                {liqPriceVal > 0 &&
+                                  o.slPrice > 0 &&
+                                  !isBeMoved &&
+                                  (o.side === "SHORT"
+                                    ? liqPriceVal <= o.slPrice * 1.002
+                                    : liqPriceVal >= o.slPrice * 0.998) && (
+                                    <span className="ml-1.5 rounded bg-rose-500/20 px-1.5 py-0.5 text-[9px] font-bold text-rose-400">
+                                      SL SÁT/NGOÀI LIQ
+                                    </span>
+                                  )}
                               </div>
                             </td>
                             <td className="py-2 pr-3 font-mono text-[11px] text-sky-400">

@@ -502,11 +502,15 @@ export class MultiTimeframeForecastEngine {
     const rr = risk > 0 ? Math.round((reward / risk) * 100) / 100 : 1.0;
     const slDistancePct = entry > 0 ? Math.round((risk / entry) * 10000) / 100 : 3.5;
 
-    // Tính đòn bẩy khớp sát giá vốn ký quỹ khi dính SL (chỉ đệm 0.6% cho MMR 0.5% + phí, không cộng đúp ATR)
-    const totalRiskBuffer = slDistancePct + 0.6;
+    // Tính đòn bẩy tối ưu vốn: bám sát từ Entry đến SL + đệm 2.0% (dự phòng MMR thực tế altcoin ~1.5% + phí + 0.5% an toàn ngoài SL)
+    const totalRiskBuffer = slDistancePct + 2.0;
     let optimalLeverage = Math.max(1, Math.min(20, Math.floor(100 / Math.max(1, totalRiskBuffer))));
     while (optimalLeverage > 1) {
-      const liq = getLiquidation(entry, optimalLeverage, tradeDir);
+      const mmrConservative = 0.015;
+      const liq =
+        tradeDir === "LONG"
+          ? entry * (1 - 1 / optimalLeverage + mmrConservative)
+          : entry * (1 + 1 / optimalLeverage - mmrConservative);
       const minSafeDist = Math.abs(sl) * 0.005;
       const isSafe = isLong ? liq <= sl - minSafeDist : liq >= sl + minSafeDist;
       if (isSafe) break;

@@ -1353,4 +1353,45 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
       db.close();
     }
   });
+
+  it("Tự động căn đòn bẩy sát khoảng cách Entry -> SL (đệm 2.0%) để Liq nằm ngoài SL mà không phình ký quỹ thừa", async () => {
+    const { db, engine } = setupEngine();
+    try {
+      const cfg = { ...DEFAULT_ENGINE_CONFIG, executionMode: "PAPER" as const, riskPct: 4 };
+
+      // TH1: SL = 3.30% (giống ENAUSDT) -> 100 / (3.30 + 2.0) = 18.86 -> 18x (không hạ quá sâu xuống 15x gây tốn ký quỹ)
+      const ord1 = await engine.placeOrder(
+        {
+          symbol: "ENAUSDT",
+          sector: "DEFI",
+          side: "SHORT",
+          entryPrice: 0.1213,
+          slPrice: 0.1253,
+          tpPrice: 0.1162,
+          leverage: 20,
+          orderType: "MARKET",
+        },
+        cfg
+      );
+      expect(ord1.leverage).toBe(18);
+
+      // TH2: SL = 2.0% -> 100 / (2.0 + 2.0) = 25 -> giữ nguyên trần 20x tối ưu vốn
+      const ord2 = await engine.placeOrder(
+        {
+          symbol: "BTCUSDT",
+          sector: "MAJORS",
+          side: "SHORT",
+          entryPrice: 50000,
+          slPrice: 51000,
+          tpPrice: 47000,
+          leverage: 20,
+          orderType: "MARKET",
+        },
+        cfg
+      );
+      expect(ord2.leverage).toBe(20);
+    } finally {
+      db.close();
+    }
+  });
 });

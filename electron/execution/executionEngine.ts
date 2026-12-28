@@ -621,7 +621,20 @@ export class ExecutionEngine {
     }
 
     const maxLevAllowed = input.isManualTerminal ? 150 : 20;
-    const lev = Math.max(1, Math.min(maxLevAllowed, Math.round(input.leverage)));
+    let lev = Math.max(1, Math.min(maxLevAllowed, Math.round(input.leverage)));
+    if (input.slPrice > 0 && input.entryPrice > 0) {
+      const slPct = (Math.abs(input.entryPrice - input.slPrice) / input.entryPrice) * 100;
+      // Đệm 2.0% (MMR thực tế ~1.5% + phí + 0.5% an toàn) để Liq bám sát ngay ngoài SL mà không phình ký quỹ thừa
+      const safeMaxLevBySl = Math.max(1, Math.floor(100 / (slPct + 2.0)));
+      if (lev > safeMaxLevBySl) {
+        this.db.appendLog(
+          "INFO",
+          "execution",
+          `[${input.symbol}] Tự điều chỉnh đòn bẩy ${lev}x -> ${safeMaxLevBySl}x theo SL ${slPct.toFixed(2)}% để Liq nằm sát ngoài SL (tối ưu vốn).`
+        );
+        lev = safeMaxLevBySl;
+      }
+    }
     const spec = this.symbolSpecs.get(input.symbol);
     let qty = usingCustomQty ? input.customQty! : riskUsd / slDist;
     // Giới hạn ký quỹ tối đa 95% số dư khả dụng còn lại cho lệnh mới
