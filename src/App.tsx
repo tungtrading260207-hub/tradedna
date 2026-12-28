@@ -358,6 +358,11 @@ export default function App() {
   const [forecastBiasFilter, setForecastBiasFilter] = useState<"ALL" | "LONG" | "SHORT">("ALL");
   const [selectedSector, setSelectedSector] = useState<string>("ALL");
   const [searchSymbol, setSearchSymbol] = useState("");
+  const [cleanSortKey, setCleanSortKey] = useState<
+    "symbol" | "sector" | "price" | "change24h" | "rs" | "vol24h" | "rVol1h" | "oi" | "funding" | "taker" | "candles"
+  >("vol24h");
+  const [cleanSortDir, setCleanSortDir] = useState<"desc" | "asc">("desc");
+  const [onlyFunnelReady, setOnlyFunnelReady] = useState(false);
   const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [confirmCloseAll, setConfirmCloseAll] = useState(false);
@@ -1548,7 +1553,24 @@ export default function App() {
                             {sec.weightedChange24hPct.toFixed(2)}%
                           </td>
                           <td className="py-2.5 font-mono text-sky-400">
-                            {sec.leaderSymbol}{" "}
+                            <button
+                              type="button"
+                              title={`Mở ${sec.leaderSymbol} sang Phân tích Mã đơn`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setActiveTab("analysis");
+                                if (window.desktopApi) {
+                                  void window.desktopApi
+                                    .setFocusedAsset(sec.leaderSymbol, singleAnalysis?.interval ?? "1h")
+                                    .then((res) => {
+                                      if (res.ok && res.bundle) setSingleAnalysis(res.bundle);
+                                    });
+                                }
+                              }}
+                              className="font-bold hover:underline"
+                            >
+                              {sec.leaderSymbol}
+                            </button>{" "}
                             <span
                               className={sec.leaderChange24hPct >= 0 ? "text-emerald-400" : "text-rose-400"}
                             >
@@ -1569,7 +1591,16 @@ export default function App() {
                   <h3 className="text-xs font-bold uppercase tracking-wider text-primary">
                     Danh sách Mã Sạch Đang Theo Dõi
                   </h3>
-                  <div className="flex items-center gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-muted-foreground hover:text-foreground">
+                      <input
+                        type="checkbox"
+                        checked={onlyFunnelReady}
+                        onChange={(e) => setOnlyFunnelReady(e.target.checked)}
+                        className="accent-primary"
+                      />
+                      <span>Chỉ hiện Phễu đã nạp nến</span>
+                    </label>
                     <select
                       value={selectedSector}
                       onChange={(e) => setSelectedSector(e.target.value)}
@@ -1592,27 +1623,86 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="max-h-96 overflow-y-auto">
+                <div className="max-h-[540px] overflow-y-auto">
                   <table className="w-full text-left text-xs">
-                    <thead className="sticky top-0 bg-background">
+                    <thead className="sticky top-0 z-10 bg-background">
                       <tr className="border-b border-border text-[11px] uppercase text-muted-foreground">
-                        <th className="py-2 pr-3">Mã</th>
-                        <th className="py-2 pr-3">Ngành</th>
-                        <th className="py-2 pr-3 text-right">Giá</th>
-                        <th className="py-2 pr-3 text-right">24h %</th>
-                        <th className="py-2 pr-3 text-right">RS vs BTC</th>
-                        <th className="py-2 pr-3 text-right">Vol 24h</th>
-                        <th className="py-2 pr-3 text-right">R-Vol 1H</th>
-                        <th className="py-2 pr-3 text-right">OI (USD)</th>
-                        <th className="py-2 pr-3 text-right">Funding</th>
-                        <th className="py-2 pr-3 text-right">Mua CĐ 1H</th>
-                        <th className="py-2 text-right">Nến (1D/1H/5M)</th>
+                        {(
+                          [
+                            { key: "symbol", label: "Mã", align: "left" },
+                            { key: "sector", label: "Ngành", align: "left" },
+                            { key: "price", label: "Giá", align: "right" },
+                            { key: "change24h", label: "24h %", align: "right" },
+                            { key: "rs", label: "RS vs BTC", align: "right" },
+                            { key: "vol24h", label: "Vol 24h", align: "right" },
+                            { key: "rVol1h", label: "R-Vol 1H", align: "right" },
+                            { key: "oi", label: "OI (USD)", align: "right" },
+                            { key: "funding", label: "Funding", align: "right" },
+                            { key: "taker", label: "Mua CĐ 1H", align: "right" },
+                            { key: "candles", label: "Nến (1D/1H/5M)", align: "right" },
+                          ] as const
+                        ).map((col) => {
+                          const isActive = cleanSortKey === col.key;
+                          const arrow = isActive ? (cleanSortDir === "desc" ? " ▼" : " ▲") : "";
+                          return (
+                            <th
+                              key={col.key}
+                              onClick={() => {
+                                if (cleanSortKey === col.key) {
+                                  setCleanSortDir((d) => (d === "desc" ? "asc" : "desc"));
+                                } else {
+                                  setCleanSortKey(col.key);
+                                  setCleanSortDir(col.key === "symbol" || col.key === "sector" ? "asc" : "desc");
+                                }
+                              }}
+                              title={`Bấm để sắp xếp theo ${col.label}`}
+                              className={`cursor-pointer select-none py-2 ${col.key === "candles" ? "" : "pr-3"} ${
+                                col.align === "right" ? "text-right" : "text-left"
+                              } transition hover:text-primary ${isActive ? "text-primary font-bold" : ""}`}
+                            >
+                              {col.label}
+                              {arrow}
+                            </th>
+                          );
+                        })}
                       </tr>
                     </thead>
                     <tbody>
                       {(market?.filterResult?.cleanAssets ?? [])
                         .filter((a) => selectedSector === "ALL" || a.sector === selectedSector)
                         .filter((a) => a.symbol.includes(searchSymbol.trim().toUpperCase()))
+                        .filter((a) => {
+                          if (!onlyFunnelReady) return true;
+                          const c = market?.candleCoverage[a.symbol];
+                          return (c?.h1 ?? 0) > 0 || (c?.d1 ?? 0) > 0;
+                        })
+                        .slice()
+                        .sort((a, b) => {
+                          const covA = market?.candleCoverage[a.symbol];
+                          const covB = market?.candleCoverage[b.symbol];
+                          const dir = cleanSortDir === "desc" ? -1 : 1;
+                          if (cleanSortKey === "symbol") return a.symbol.localeCompare(b.symbol) * dir;
+                          if (cleanSortKey === "sector") return a.sector.localeCompare(b.sector) * dir;
+
+                          const numVal = (x: typeof a, c: typeof covA): number | null => {
+                            if (cleanSortKey === "price") return livePrices[x.symbol]?.p ?? x.lastPrice;
+                            if (cleanSortKey === "change24h") return livePrices[x.symbol]?.c ?? x.priceChangePercent;
+                            if (cleanSortKey === "rs") return x.rsVsBtc24h;
+                            if (cleanSortKey === "vol24h") return x.quoteVolume24h;
+                            if (cleanSortKey === "rVol1h") return c?.rVol1h ?? null;
+                            if (cleanSortKey === "oi") return x.openInterestUsd ?? null;
+                            if (cleanSortKey === "funding") return x.fundingRatePct ?? null;
+                            if (cleanSortKey === "taker") return x.takerBuyPct1h ?? null;
+                            if (cleanSortKey === "candles") return (c?.d1 ?? 0) + (c?.h1 ?? 0) + (c?.m5 ?? 0);
+                            return x.quoteVolume24h;
+                          };
+                          const va = numVal(a, covA);
+                          const vb = numVal(b, covB);
+                          if (va === null && vb === null) return 0;
+                          if (va === null) return 1;
+                          if (vb === null) return -1;
+                          return (va - vb) * dir;
+                        })
                         .map((asset) => {
                           const cov = market?.candleCoverage[asset.symbol];
                           const rVol1h = cov?.rVol1h ?? null;
@@ -1631,7 +1721,23 @@ export default function App() {
                             >
                               <td className="py-2 pr-3 font-mono font-bold text-primary">
                                 <div className="flex items-center gap-1.5">
-                                  <span>{asset.symbol}</span>
+                                  <button
+                                    type="button"
+                                    title={`Mở ${asset.symbol} sang Phân tích Mã đơn`}
+                                    onClick={() => {
+                                      setActiveTab("analysis");
+                                      if (window.desktopApi) {
+                                        void window.desktopApi
+                                          .setFocusedAsset(asset.symbol, singleAnalysis?.interval ?? "1h")
+                                          .then((res) => {
+                                            if (res.ok && res.bundle) setSingleAnalysis(res.bundle);
+                                          });
+                                      }
+                                    }}
+                                    className="hover:underline"
+                                  >
+                                    {asset.symbol}
+                                  </button>
                                   {isLeader && (
                                     <span className="rounded border border-amber-500/40 px-1 py-0.5 text-[9px] font-semibold text-amber-400">
                                       KÉO NGÀNH
