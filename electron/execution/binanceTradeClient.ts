@@ -39,13 +39,15 @@ export interface AccountVerifyResult {
 
 export class BinanceTradeClient {
   private readonly breaker: CircuitBreaker;
+  private readonly testnetBaseUrlByKey = new Map<string, string>();
 
   constructor(breaker: CircuitBreaker) {
     this.breaker = breaker;
   }
 
-  private getBaseUrl(testnet: boolean): string {
-    return testnet ? "https://testnet.binancefuture.com" : "https://fapi.binance.com";
+  private getBaseUrl(creds: BinanceTradeCredentials): string {
+    if (!creds.testnet) return "https://fapi.binance.com";
+    return this.testnetBaseUrlByKey.get(creds.apiKey) ?? "https://demo-fapi.binance.com";
   }
 
   private sign(query: string, secret: string): string {
@@ -68,7 +70,7 @@ export class BinanceTradeClient {
 
       const queryString = qs.toString();
       const signature = this.sign(queryString, creds.apiSecret);
-      const url = `${this.getBaseUrl(creds.testnet)}${path}?${queryString}&signature=${signature}`;
+      const url = `${this.getBaseUrl(creds)}${path}?${queryString}&signature=${signature}`;
 
       const res = await fetch(url, {
         method,
@@ -133,44 +135,58 @@ export class BinanceTradeClient {
 
   async verifyAccountConnection(creds: BinanceTradeCredentials): Promise<AccountVerifyResult> {
     const checkedAt = Date.now();
-    try {
-      const [bal, isHedgeMode, leverageMap] = await Promise.all([
-        this.fetchUsdtBalanceDetails(creds),
-        this.fetchIsHedgeMode(creds),
-        this.fetchLeverageBrackets(creds),
-      ]);
-      return {
-        ok: true,
-        testnet: creds.testnet,
-        walletBalance: Math.round(bal.walletBalance * 100) / 100,
-        availableBalance: Math.round(bal.availableBalance * 100) / 100,
-        isHedgeMode,
-        bracketsCount: Object.keys(leverageMap).length,
-        leverageMap,
-        checkedAt,
-      };
-    } catch (err) {
-      const raw = err instanceof Error ? err.message : String(err);
-      let friendly = raw;
-      if (raw.includes("-2015")) {
-        friendly = "Lỗi -2015: Sai API Key, sai IP Whitelist hoặc chưa bật quyền đọc Futures trên Binance.";
-      } else if (raw.includes("-1022")) {
-        friendly = "Lỗi -1022: Sai chữ ký API Secret (vui lòng kiểm tra lại API Secret).";
-      } else if (raw.includes("-1021")) {
-        friendly = "Lỗi -1021: Đồng hồ Windows bị lệch giờ so với máy chủ Binance (hãy bật Sync Time).";
+    const candidates = creds.testnet
+      ? ["https://demo-fapi.binance.com", "https://testnet.binancefuture.com"]
+      : ["https://fapi.binance.com"];
+
+    let lastErr: unknown = null;
+    for (const baseUrl of candidates) {
+      if (creds.testnet) {
+        this.testnetBaseUrlByKey.set(creds.apiKey, baseUrl);
       }
-      return {
-        ok: false,
-        testnet: creds.testnet,
-        walletBalance: 0,
-        availableBalance: 0,
-        isHedgeMode: false,
-        bracketsCount: 0,
-        leverageMap: {},
-        checkedAt,
-        error: friendly,
-      };
+      try {
+        const [bal, isHedgeMode, leverageMap] = await Promise.all([
+          this.fetchUsdtBalanceDetails(creds),
+          this.fetchIsHedgeMode(creds),
+          this.fetchLeverageBrackets(creds),
+        ]);
+        return {
+          ok: true,
+          testnet: creds.testnet,
+          walletBalance: Math.round(bal.walletBalance * 100) / 100,
+          availableBalance: Math.round(bal.availableBalance * 100) / 100,
+          isHedgeMode,
+          bracketsCount: Object.keys(leverageMap).length,
+          leverageMap,
+          checkedAt,
+        };
+      } catch (err) {
+        lastErr = err;
+      }
     }
+
+    const raw = lastErr instanceof Error ? lastErr.message : String(lastErr ?? "Không kết nối được Binance.");
+    let friendly = raw;
+    if (raw.includes("-2008")) {
+      friendly = "Lỗi -2008: API Key không hợp lệ cho máy chủ này (kiểm tra lại Key hoặc tích đúng ô Testnet/Live).";
+    } else if (raw.includes("-2015")) {
+      friendly = "Lỗi -2015: Sai API Key, sai IP Whitelist hoặc chưa bật quyền đọc Futures trên Binance.";
+    } else if (raw.includes("-1022")) {
+      friendly = "Lỗi -1022: Sai chữ ký API Secret (vui lòng kiểm tra lại API Secret).";
+    } else if (raw.includes("-1021")) {
+      friendly = "Lỗi -1021: Đồng hồ Windows bị lệch giờ so với máy chủ Binance (hãy bật Sync Time).";
+    }
+    return {
+      ok: false,
+      testnet: creds.testnet,
+      walletBalance: 0,
+      availableBalance: 0,
+      isHedgeMode: false,
+      bracketsCount: 0,
+      leverageMap: {},
+      checkedAt,
+      error: friendly,
+    };
   }
 
   async fetchOpenPositionsRisk(creds: BinanceTradeCredentials): Promise<ExchangePositionRisk[]> {

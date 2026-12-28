@@ -421,10 +421,10 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
     };
   }
 
-  // 2E. Hướng dẫn tạo & lấy API Key Binance Futures an toàn & Testnet
+  // 2E. Hướng dẫn tạo & lấy API Key Binance Futures an toàn & Testnet / Demo Trading (Cầm tay chỉ việc)
   if (
     !explicitSymbol &&
-    /(lay key|tao key|tao api|lay api|api key|api secret|one-way|one way|hedge mode|testnet|thu nghiem|lien ket san|-2015|-1022|-1021)/.test(
+    /(lay key|tao key|tao api|lay api|api key|api secret|one-way|one way|hedge mode|testnet|demo|thu nghiem|lien ket san|-2008|-2015|-1022|-1021)/.test(
       norm
     )
   ) {
@@ -438,13 +438,19 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
         "Kèo nào ngon nhất lúc này?",
       ],
       text:
-        "🔑 **Hướng dẫn Tạo API Key & Kiểm thử Binance Futures Testnet:**\n" +
-        "1. **Tạo API Key sàn thật:** Vào Binance → **Quản lý API** → **Create API** → chọn **System generated (HMAC)**. Bật **Enable Reading** + **Enable Futures** *(tuyệt đối TẮT Withdrawals)*. Ở Binance Futures chọn **One-Way Mode (1 chiều)**.\n" +
-        "2. **Kiểm tra ổn định liên kết qua Binance Testnet (Tiền ảo — Khuyên dùng trước khi đánh tiền thật):**\n" +
-        "   • Vào `testnet.binancefuture.com` đăng nhập để nhận tiền ảo và lấy cặp **API Key / Secret của Testnet**.\n" +
-        "   • Dán vào Két sắt API → **TÍCH chọn `Sử dụng Binance Futures Testnet`** → bấm **Mã hóa & Lưu Khóa**.\n" +
-        "   • Chuyển `Chế độ` sang **LIVE**: bot sẽ gửi lệnh thật, gắn `STOP_MARKET/TP` thật và đối soát 2 chiều ngay trên sàn thử nghiệm Binance để anh kiểm chứng trước khi bỏ tích Testnet đánh tiền thật.\n" +
-        "• *Mẹo xử lý lỗi:* `-2015` là sai API Key / sai IP / sai môi trường Testnet-Live / thiếu quyền Futures; `-1022` là sai Secret Key; `-1021` là đồng hồ Windows bị lệch giờ.",
+        "🔑 **Hướng dẫn Cầm Tay Chỉ Việc — Tạo API Key & Test Tiền Ảo Trên Binance Demo:**\n" +
+        "**A. Phân biệt 3 chế độ trong TradeDNA:**\n" +
+        "• `PAPER`: Giả lập cục bộ trên máy tính (không cần API Key).\n" +
+        "• `LIVE + Tích Testnet/Demo`: Đánh giả lập **trực tiếp lên sàn Binance Demo bằng tiền ảo** để test độ khớp lệnh & SL/TP trước khi vào tiền thật.\n" +
+        "• `LIVE (Bỏ tích Testnet)`: Đánh tiền thật trên `binance.com`.\n\n" +
+        "**B. Cách lấy Key & Tiền ảo trên Binance Demo (`demo.binance.com`):**\n" +
+        "1. Mở `demo.binance.com/en/futures/BTCUSDT` → đăng nhập bằng tài khoản Binance *(nếu thấy lỗi `networkMenu went wrong` ở góc dưới trái thì bấm **F5** tải lại trang)*.\n" +
+        "2. **Nhận tiền ảo:** Bấm biểu tượng **Cái Ví** (góc trên bên phải cạnh nút *Back to Live*) hoặc mục **Assets** bên dưới để nhận USDT ảo miễn phí.\n" +
+        "3. **Tạo API Key Demo:** Bấm biểu tượng **Hình người** (góc trên phải) → **API Management** *(hoặc mở thẳng `demo.binance.com/en/my/settings/api-management`)* → **Create API** → chọn **System generated (HMAC)** → bật **Enable Reading + Enable Futures** *(tuyệt đối TẮT Withdrawals)*.\n" +
+        "4. **Chỉnh Vị thế 1 chiều:** Ở màn hình Futures bấm `...` → **Preferences → Position Mode** → chọn **One-Way Mode**.\n" +
+        "5. **Nạp vào TradeDNA:** Dán Key/Secret vào Két sắt API → **TÍCH ô `Sử dụng Binance Futures Testnet / Demo Trading`** → bấm **Mã hóa & Lưu Khóa** → chuyển `Chế độ` bên trái sang **LIVE** để chạy thử.\n\n" +
+        "**C. Xử lý nhanh các mã lỗi thường gặp:**\n" +
+        "• `-2008`: Sai môi trường Key (nhầm giữa Demo/Testnet và sàn Thật) • `-2015`: Sai API Key, sai IP Whitelist hoặc thiếu quyền Futures • `-1022`: Sai API Secret • `-1021`: Đồng hồ Windows lệch giờ (bấm Sync Time).",
     };
   }
 

@@ -1255,7 +1255,7 @@ export default function App() {
                       onChange={(e) => setTestnetInput(e.target.checked)}
                       className="h-4 w-4 accent-primary"
                     />
-                    <span>Sử dụng Binance Futures Testnet</span>
+                    <span>Sử dụng Binance Futures Testnet / Demo Trading (Tiền ảo)</span>
                   </label>
 
                   <div className="flex flex-wrap gap-2 pt-2">
@@ -1355,24 +1355,27 @@ export default function App() {
 
                     <div className="mt-3 border-t border-border/60 pt-2.5">
                       <div className="mb-1 font-bold text-sky-400">
-                        Quy trình Test liên kết sàn qua Binance Futures Testnet (Tiền ảo — Khuyên dùng trước khi đánh thật):
+                        Quy trình Test liên kết sàn qua Binance Demo / Testnet (Tiền ảo — Khuyên dùng trước khi đánh thật):
                       </div>
                       <ol className="list-decimal space-y-1 pl-4 text-muted-foreground">
                         <li>
-                          Vào trang <code className="text-sky-400">testnet.binancefuture.com</code> → đăng nhập để nhận sẵn tiền ảo Futures miễn phí và lấy{" "}
-                          <strong className="text-foreground">API Key / Secret</strong> riêng của Testnet.
+                          Mở <code className="text-sky-400">demo.binance.com/en/futures/BTCUSDT</code> → đăng nhập bằng tài khoản Binance{" "}
+                          <span className="text-foreground">(nếu bị lỗi &quot;networkMenu went wrong&quot; hãy bấm F5 tải lại trang)</span>.
                         </li>
                         <li>
-                          Dán Key Testnet vào Két sắt → <strong className="text-amber-400">TÍCH chọn ô &quot;Sử dụng Binance Futures Testnet&quot;</strong> → bấm{" "}
-                          <strong className="text-primary">Mã hóa & Lưu Khóa</strong>.
+                          Nhận tiền ảo USDT Demo: bấm biểu tượng <strong className="text-foreground">Cái Ví</strong> (góc trên bên phải) hoặc tab{" "}
+                          <strong className="text-foreground">Assets</strong> bên dưới để nhận tiền thử nghiệm.
                         </li>
                         <li>
-                          Chuyển mục <strong className="text-foreground">Chế độ</strong> bên trái sang <strong className="text-emerald-400">LIVE</strong> → TradeDNA sẽ gửi lệnh, gắn{" "}
-                          <code className="text-foreground">STOP_MARKET / TP</code> và đối soát 2 chiều trực tiếp trên sàn Testnet để bạn kiểm tra độ ổn định trước khi vào tiền thật.
+                          Lấy API Key Demo: bấm biểu tượng <strong className="text-foreground">Hình người (góc trên phải) → API Management</strong>{" "}
+                          (hoặc mở thẳng <code className="text-sky-400">demo.binance.com/en/my/settings/api-management</code>) → tạo API Key bật{" "}
+                          <strong className="text-emerald-400">Enable Reading + Enable Futures</strong>.
                         </li>
                         <li>
-                          Khi đã yên tâm 100%, bấm <strong className="text-rose-400">Xóa khóa</strong> → nhập Key sàn thật →{" "}
-                          <strong className="text-rose-400">BỎ TÍCH Testnet</strong> để giao dịch tiền thật.
+                          Dán Key vào Két sắt → <strong className="text-amber-400">TÍCH chọn ô Testnet / Demo Trading</strong> → bấm{" "}
+                          <strong className="text-primary">Mã hóa &amp; Lưu Khóa</strong> → chuyển <strong className="text-foreground">Chế độ</strong> bên trái sang{" "}
+                          <strong className="text-emerald-400">LIVE</strong> để test khớp lệnh &amp; SL/TP trực tiếp trên sàn ảo. Khi đánh thật, bấm{" "}
+                          <strong className="text-rose-400">Xóa khóa</strong>, nhập Key sàn thật và <strong className="text-rose-400">BỎ TÍCH Testnet</strong>.
                         </li>
                       </ol>
                     </div>
