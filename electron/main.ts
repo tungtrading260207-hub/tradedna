@@ -16,8 +16,12 @@ import { detectAndVerifyUsbMode } from "./security/usbLock";
 import { LocalVault } from "./security/vault";
 
 const usbState = detectAndVerifyUsbMode();
-if (usbState.isUsbMode && usbState.valid) {
-  app.setPath("userData", usbState.usbDataDir);
+const isVirtualUsbSession = Boolean(process.env.TRADEDNA_HOST_DRIVE && usbState.isUsbMode && usbState.valid);
+const persistentDataDir = usbState.isUsbMode && usbState.valid ? usbState.usbDataDir : null;
+if (persistentDataDir && !isVirtualUsbSession) {
+  app.setPath("userData", persistentDataDir);
+  app.commandLine.appendSwitch("disk-cache-size", "52428800");
+} else if (isVirtualUsbSession) {
   app.commandLine.appendSwitch("disk-cache-size", "52428800");
 }
 
@@ -182,7 +186,7 @@ function startWorker(): void {
   const workerPath = fs.existsSync(unpackedWorker)
     ? unpackedWorker
     : path.join(__dirname, "worker.cjs");
-  const dbPath = path.join(app.getPath("userData"), "tradedna-desktop.sqlite");
+  const dbPath = path.join(persistentDataDir ?? app.getPath("userData"), "tradedna-desktop.sqlite");
   workerInitOk = false;
   lastWorkerStderr = "";
 
@@ -260,7 +264,7 @@ function startWorker(): void {
       if (workerCrashCount >= 3) {
         try {
           fs.writeFileSync(
-            path.join(app.getPath("userData"), "worker-crash.log"),
+            path.join(persistentDataDir ?? app.getPath("userData"), "worker-crash.log"),
             `code=${code}\n${lastWorkerStderr}`,
             "utf8"
           );
@@ -346,7 +350,9 @@ function registerIpcHandlers(): void {
   });
 }
 
-const gotSingleInstanceLock = app.requestSingleInstanceLock();
+// Trên một số cấu hình USB (thư mục ẩn +h+s hoặc ánh xạ ảo), Chromium ProcessSingleton có thể trả false
+// -> chỉ áp dụng requestSingleInstanceLock cho bản cài cố định trên PC.
+const gotSingleInstanceLock = usbState.isUsbMode ? true : app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
@@ -366,7 +372,10 @@ if (!gotSingleInstanceLock) {
     }
 
     Menu.setApplicationMenu(null);
-    vault = new LocalVault(app.getPath("userData"), usbState.isUsbMode && usbState.valid ? usbState.usbHardwareKey : null);
+    vault = new LocalVault(
+      persistentDataDir ?? app.getPath("userData"),
+      usbState.isUsbMode && usbState.valid ? usbState.usbHardwareKey : null
+    );
     powerSaveId = powerSaveBlocker.start("prevent-app-suspension");
 
     registerIpcHandlers();

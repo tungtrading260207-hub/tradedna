@@ -105,7 +105,25 @@ export function detectAndVerifyUsbMode(): UsbVerificationResult {
     };
   }
 
-  const hw = queryUsbDriveInfo(driveLetter);
+  let verifyDrive = driveLetter;
+  const hostDrive = (process.env.TRADEDNA_HOST_DRIVE ?? "").replace(/[\\/:]/g, "").toUpperCase();
+  if (hostDrive && hostDrive !== "C" && hostDrive !== driveLetter) {
+    // Chỉ cho phép xác thực qua hostDrive khi tiến trình đang chạy từ phân vùng ẩn mang nhãn TRADEDNA_SYS
+    try {
+      const labelOut = execFileSync(
+        "powershell.exe",
+        ["-NoProfile", "-Command", `[System.IO.DriveInfo]::new('${driveLetter}').VolumeLabel`],
+        { encoding: "utf8", windowsHide: true, timeout: 5000 }
+      ).trim();
+      if (labelOut === "TRADEDNA_SYS") {
+        verifyDrive = hostDrive;
+      }
+    } catch {
+      // Giữ nguyên verifyDrive = driveLetter
+    }
+  }
+
+  const hw = queryUsbDriveInfo(verifyDrive);
   if (!hw || hw.interfaceType !== "USB") {
     return {
       isUsbMode: true,
