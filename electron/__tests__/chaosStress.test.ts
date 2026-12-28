@@ -148,7 +148,7 @@ describe("Bước 5 — Chaos Simulation & Stress Test 24/7", () => {
       }
       if (method === "POST" && reqPath === "/fapi/v1/marginType") return { code: 200 };
       if (method === "POST" && reqPath === "/fapi/v1/leverage") return { leverage: 10 };
-      if (method === "POST" && reqPath === "/fapi/v1/order") {
+      if (method === "POST" && (reqPath === "/fapi/v1/algoOrder" || reqPath === "/fapi/v1/order")) {
         if (params.type === "STOP_MARKET") {
           throw new Error("Binance Trade HTTP 400: {\"code\":-2021,\"msg\":\"Order would immediately trigger.\"}");
         }

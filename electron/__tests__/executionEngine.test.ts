@@ -1073,4 +1073,65 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
       db.close();
     }
   });
+
+  it("BinanceTradeClient dùng đúng Algo Order API (/fapi/v1/algoOrder, /openAlgoOrders, /algoOpenOrders) cho SL/TP", async () => {
+    const { BinanceTradeClient } = await import("../execution/binanceTradeClient");
+    const client = new BinanceTradeClient(
+      new CircuitBreaker({ name: "algo-test", failureThreshold: 3, cooldownMs: 10_000 })
+    );
+
+    const calls: Array<{ method: string; path: string; params: Record<string, unknown> }> = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
+      const urlStr = String(input);
+      const u = new URL(urlStr);
+      const method = init?.method ?? "GET";
+      const params: Record<string, unknown> = {};
+      u.searchParams.forEach((v, k) => {
+        params[k] = v;
+      });
+      calls.push({ method, path: u.pathname, params });
+
+      if (u.pathname === "/fapi/v1/openOrders") {
+        return new Response(
+          JSON.stringify([
+            { orderId: 111, clientOrderId: "LIM1", symbol: "BTCUSDT", type: "LIMIT", side: "BUY", price: "50000", origQty: "0.01" },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (u.pathname === "/fapi/v1/openAlgoOrders") {
+        return new Response(
+          JSON.stringify([
+            { algoId: 222, clientAlgoId: "SL1", symbol: "BTCUSDT", orderType: "STOP_MARKET", side: "SELL", triggerPrice: "48000" },
+          ]),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      const creds = { apiKey: "k", apiSecret: "s", testnet: true };
+      await client.placeSlTpProtection(creds, { symbol: "BTCUSDT", side: "LONG", slPrice: 48000, tpPrice: 55000 });
+      const algoPosts = calls.filter((c) => c.method === "POST" && c.path === "/fapi/v1/algoOrder");
+      expect(algoPosts).toHaveLength(2);
+      expect(algoPosts[0].params.algoType).toBe("CONDITIONAL");
+      expect(algoPosts[0].params.type).toBe("STOP_MARKET");
+      expect(algoPosts[0].params.triggerPrice).toBe("48000");
+      expect(algoPosts[1].params.type).toBe("TAKE_PROFIT_MARKET");
+      expect(algoPosts[1].params.triggerPrice).toBe("55000");
+
+      const open = await client.fetchOpenOrders(creds, "BTCUSDT");
+      expect(open).toHaveLength(2);
+      expect(open.find((o) => o.type === "STOP_MARKET")?.stopPrice).toBe(48000);
+      expect(open.find((o) => o.type === "STOP_MARKET")?.isAlgo).toBe(true);
+
+      await client.cancelAllOpenOrders(creds, "BTCUSDT");
+      expect(calls.some((c) => c.method === "DELETE" && c.path === "/fapi/v1/allOpenOrders")).toBe(true);
+      expect(calls.some((c) => c.method === "DELETE" && c.path === "/fapi/v1/algoOpenOrders")).toBe(true);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

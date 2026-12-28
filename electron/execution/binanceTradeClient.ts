@@ -26,6 +26,7 @@ export interface ExchangeOpenOrder {
   price?: number;
   stopPrice?: number;
   origQty?: number;
+  isAlgo?: boolean;
 }
 
 export interface AccountVerifyResult {
@@ -214,13 +215,15 @@ export class BinanceTradeClient {
   async fetchOpenOrders(creds: BinanceTradeCredentials, symbol?: string): Promise<ExchangeOpenOrder[]> {
     const params: Record<string, string> = {};
     if (symbol) params.symbol = symbol;
-    const rows = await this.signedRequest<Array<Record<string, unknown>>>(
-      creds,
-      "GET",
-      "/fapi/v1/openOrders",
-      params
-    );
-    return rows.map((r) => ({
+
+    const [stdRows, algoRows] = await Promise.all([
+      this.signedRequest<Array<Record<string, unknown>>>(creds, "GET", "/fapi/v1/openOrders", params),
+      this.signedRequest<Array<Record<string, unknown>>>(creds, "GET", "/fapi/v1/openAlgoOrders", params).catch(
+        () => [] as Array<Record<string, unknown>>
+      ),
+    ]);
+
+    const stdOrders: ExchangeOpenOrder[] = stdRows.map((r) => ({
       orderId: String(r.orderId ?? ""),
       clientOrderId: String(r.clientOrderId ?? ""),
       symbol: String(r.symbol ?? ""),
@@ -229,7 +232,22 @@ export class BinanceTradeClient {
       price: Number(r.price ?? 0),
       stopPrice: Number(r.stopPrice ?? 0),
       origQty: Number(r.origQty ?? 0),
+      isAlgo: false,
     }));
+
+    const algoOrders: ExchangeOpenOrder[] = (Array.isArray(algoRows) ? algoRows : []).map((r) => ({
+      orderId: String(r.algoId ?? r.orderId ?? ""),
+      clientOrderId: String(r.clientAlgoId ?? r.clientOrderId ?? ""),
+      symbol: String(r.symbol ?? ""),
+      type: String(r.orderType ?? r.type ?? ""),
+      side: String(r.side ?? ""),
+      price: Number(r.price ?? 0),
+      stopPrice: Number(r.triggerPrice ?? r.stopPrice ?? 0),
+      origQty: Number(r.quantity ?? r.origQty ?? 0),
+      isAlgo: true,
+    }));
+
+    return [...stdOrders, ...algoOrders];
   }
 
   async fetchRecentNetIncome(
@@ -299,29 +317,56 @@ export class BinanceTradeClient {
     }
   }
 
+  private async placeConditionalOrder(
+    creds: BinanceTradeCredentials,
+    params: { symbol: string; side: "BUY" | "SELL"; type: "STOP_MARKET" | "TAKE_PROFIT_MARKET"; triggerPrice: number }
+  ): Promise<void> {
+    try {
+      await this.signedRequest(creds, "POST", "/fapi/v1/algoOrder", {
+        symbol: params.symbol,
+        side: params.side,
+        algoType: "CONDITIONAL",
+        type: params.type,
+        triggerPrice: params.triggerPrice,
+        closePosition: "true",
+        workingType: "MARK_PRICE",
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("HTTP 404") || msg.includes("Unknown path")) {
+        await this.signedRequest(creds, "POST", "/fapi/v1/order", {
+          symbol: params.symbol,
+          side: params.side,
+          type: params.type,
+          stopPrice: params.triggerPrice,
+          closePosition: "true",
+          workingType: "MARK_PRICE",
+        });
+        return;
+      }
+      throw err;
+    }
+  }
+
   async placeSlTpProtection(
     creds: BinanceTradeCredentials,
     params: { symbol: string; side: "LONG" | "SHORT"; slPrice: number; tpPrice: number }
   ): Promise<void> {
     const closeSide = params.side === "LONG" ? "SELL" : "BUY";
     if (params.slPrice > 0) {
-      await this.signedRequest(creds, "POST", "/fapi/v1/order", {
+      await this.placeConditionalOrder(creds, {
         symbol: params.symbol,
         side: closeSide,
         type: "STOP_MARKET",
-        stopPrice: params.slPrice,
-        closePosition: "true",
-        workingType: "MARK_PRICE",
+        triggerPrice: params.slPrice,
       });
     }
     if (params.tpPrice > 0) {
-      await this.signedRequest(creds, "POST", "/fapi/v1/order", {
+      await this.placeConditionalOrder(creds, {
         symbol: params.symbol,
         side: closeSide,
         type: "TAKE_PROFIT_MARKET",
-        stopPrice: params.tpPrice,
-        closePosition: "true",
-        workingType: "MARK_PRICE",
+        triggerPrice: params.tpPrice,
       });
     }
   }
@@ -440,9 +485,10 @@ export class BinanceTradeClient {
   }
 
   async cancelAllOpenOrders(creds: BinanceTradeCredentials, symbol: string): Promise<void> {
-    await this.signedRequest(creds, "DELETE", "/fapi/v1/allOpenOrders", {
-      symbol,
-    });
+    await Promise.all([
+      this.signedRequest(creds, "DELETE", "/fapi/v1/allOpenOrders", { symbol }),
+      this.signedRequest(creds, "DELETE", "/fapi/v1/algoOpenOrders", { symbol }).catch(() => undefined),
+    ]);
   }
 
   /**
@@ -456,20 +502,25 @@ export class BinanceTradeClient {
     const openOrders = await this.fetchOpenOrders(creds, params.symbol);
     for (const o of openOrders) {
       if (o.type === "STOP_MARKET" && o.orderId) {
-        await this.signedRequest(creds, "DELETE", "/fapi/v1/order", {
-          symbol: params.symbol,
-          orderId: o.orderId,
-        });
+        if (o.isAlgo) {
+          await this.signedRequest(creds, "DELETE", "/fapi/v1/algoOrder", {
+            symbol: params.symbol,
+            algoId: o.orderId,
+          });
+        } else {
+          await this.signedRequest(creds, "DELETE", "/fapi/v1/order", {
+            symbol: params.symbol,
+            orderId: o.orderId,
+          });
+        }
       }
     }
 
-    await this.signedRequest(creds, "POST", "/fapi/v1/order", {
+    await this.placeConditionalOrder(creds, {
       symbol: params.symbol,
       side: closeSide,
       type: "STOP_MARKET",
-      stopPrice: params.newSlPrice,
-      closePosition: "true",
-      workingType: "MARK_PRICE",
+      triggerPrice: params.newSlPrice,
     });
   }
 
