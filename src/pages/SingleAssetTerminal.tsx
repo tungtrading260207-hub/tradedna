@@ -124,11 +124,21 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
   const [formHint, setFormHint] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Crosshair state cho 4 biểu đồ
-  const [hover1, setHover1] = useState<{ x: number; y: number; idx: number } | null>(null);
-  const [hover2, setHover2] = useState<{ x: number; y: number; idx: number } | null>(null);
-  const [hover3, setHover3] = useState<{ x: number; y: number; idx: number } | null>(null);
-  const [hover4, setHover4] = useState<{ x: number; y: number; idx: number } | null>(null);
+  // Crosshair đồng bộ theo openTime xuyên suốt cả 4 biểu đồ
+  const [syncedHover, setSyncedHover] = useState<{
+    source: 1 | 2 | 3 | 4;
+    openTime: number;
+    y: number;
+  } | null>(null);
+
+  const findBarIndexByTime = (bars: Array<{ openTime: number }>, targetTime: number): number => {
+    if (bars.length === 0) return -1;
+    if (targetTime < bars[0].openTime || targetTime > bars[bars.length - 1].openTime) return -1;
+    for (let i = 0; i < bars.length; i++) {
+      if (bars[i].openTime === targetTime) return i;
+    }
+    return -1;
+  };
 
   const levMeta = useMemo(
     () => getMaxLeverageForSymbol(bundle?.symbol ?? symbolInput, leverageMap),
@@ -413,7 +423,9 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
             <div className="text-[11px] text-muted-foreground">
               Funding:{" "}
               <span className="text-foreground">
-                {bundle.marketInfo.fundingRatePct !== null ? `${bundle.marketInfo.fundingRatePct}%` : "—"}
+                {bundle.marketInfo.fundingRatePct !== null
+                  ? `${bundle.marketInfo.fundingRatePct.toFixed(4)}%`
+                  : "—"}
               </span>
             </div>
             <div className="text-[11px] text-muted-foreground">
@@ -501,6 +513,15 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                 const volRatio = lastHistMa26 > 0 ? lastHistVol / lastHistMa26 : 0;
                 const mtfInView = c.waveBasisMtf !== undefined && c.waveBasisMtf >= minP && c.waveBasisMtf <= maxP;
                 const plan = bundle.chiefVerdict.suggestedPlan;
+                const hover1Idx = syncedHover ? findBarIndexByTime(all, syncedHover.openTime) : -1;
+                const hover1 =
+                  hover1Idx >= 0
+                    ? {
+                        idx: hover1Idx,
+                        x: padL + (hover1Idx + 0.5) * stepX,
+                        y: syncedHover?.source === 1 ? syncedHover.y : null,
+                      }
+                    : null;
 
                 return (
                   <div className="flex flex-col rounded-xl border border-border bg-transparent p-3">
@@ -520,11 +541,13 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                         const r = e.currentTarget.getBoundingClientRect();
                         const sx = ((e.clientX - r.left) / r.width) * W;
                         const sy = ((e.clientY - r.top) / r.height) * H;
-                        if (sx < padL || sx > W - padR || sy < padT || sy > padT + priceH) return setHover1(null);
+                        if (sx < padL || sx > W - padR || sy < padT || sy > padT + priceH) return setSyncedHover(null);
                         const idx = Math.max(0, Math.min(all.length - 1, Math.floor((sx - padL) / stepX)));
-                        setHover1({ x: padL + (idx + 0.5) * stepX, y: sy, idx });
+                        const bar = all[idx];
+                        if (!bar) return setSyncedHover(null);
+                        setSyncedHover({ source: 1, openTime: bar.openTime, y: sy });
                       }}
-                      onMouseLeave={() => setHover1(null)}
+                      onMouseLeave={() => setSyncedHover(null)}
                     >
                       {[0.2, 0.5, 0.8].map((r) => {
                         const y = padT + priceH * r;
@@ -622,12 +645,16 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                       )}
                       {hover1 && all[hover1.idx] && (
                         <g pointerEvents="none">
-                          <line x1={hover1.x} y1={padT} x2={hover1.x} y2={H - padB} stroke="rgba(148,163,184,0.55)" strokeDasharray="3 3" />
-                          <line x1={padL} y1={hover1.y} x2={W - padR} y2={hover1.y} stroke="rgba(148,163,184,0.55)" strokeDasharray="3 3" />
-                          <rect x={W - padR + 2} y={hover1.y - 6} width={padR - 4} height={12} rx={2} fill="#1e293b" stroke="#facc15" strokeWidth="0.6" />
-                          <text x={W - padR + 5} y={hover1.y + 3} fill="#facc15" fontSize="8" fontFamily="monospace" fontWeight="bold">
-                            {formatPrice(maxP - ((hover1.y - padT) / priceH) * totR)}
-                          </text>
+                          <line x1={hover1.x} y1={padT} x2={hover1.x} y2={H - padB} stroke="rgba(250,204,21,0.6)" strokeDasharray="3 3" />
+                          {hover1.y !== null && (
+                            <>
+                              <line x1={padL} y1={hover1.y} x2={W - padR} y2={hover1.y} stroke="rgba(148,163,184,0.55)" strokeDasharray="3 3" />
+                              <rect x={W - padR + 2} y={hover1.y - 6} width={padR - 4} height={12} rx={2} fill="#1e293b" stroke="#facc15" strokeWidth="0.6" />
+                              <text x={W - padR + 5} y={hover1.y + 3} fill="#facc15" fontSize="8" fontFamily="monospace" fontWeight="bold">
+                                {formatPrice(maxP - ((hover1.y - padT) / priceH) * totR)}
+                              </text>
+                            </>
+                          )}
                           <rect x={padL + 2} y={padT + 1} width={Math.min(350, plotW - 4)} height={13} rx={2} fill="rgba(9,13,22,0.88)" />
                           <text x={padL + 5} y={padT + 10} fill="#f8fafc" fontSize="7.6" fontFamily="monospace">
                             {formatTs(all[hover1.idx].openTime)} • O:{formatPrice(all[hover1.idx].open)} H:{formatPrice(all[hover1.idx].high)} L:{formatPrice(all[hover1.idx].low)} C:{formatPrice(all[hover1.idx].close)}
@@ -667,6 +694,15 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                 const cw = Math.max(2, Math.min(5, stepX * 0.62));
                 const pathOf = (arr: number[]) =>
                   arr.map((v, i) => `${i === 0 ? "M" : "L"} ${(padL + (i + 0.5) * stepX).toFixed(1)} ${yOf(v).toFixed(1)}`).join(" ");
+                const hover2Idx = syncedHover ? findBarIndexByTime(bars, syncedHover.openTime) : -1;
+                const hover2 =
+                  hover2Idx >= 0
+                    ? {
+                        idx: hover2Idx,
+                        x: padL + (hover2Idx + 0.5) * stepX,
+                        y: syncedHover?.source === 2 ? syncedHover.y : null,
+                      }
+                    : null;
 
                 return (
                   <div className="flex flex-col rounded-xl border border-border bg-transparent p-3">
@@ -686,11 +722,13 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                         const rect = e.currentTarget.getBoundingClientRect();
                         const sx = ((e.clientX - rect.left) / rect.width) * W;
                         const sy = ((e.clientY - rect.top) / rect.height) * H;
-                        if (sx < padL || sx > W - padR || sy < padT || sy > H - padB) return setHover2(null);
+                        if (sx < padL || sx > W - padR || sy < padT || sy > H - padB) return setSyncedHover(null);
                         const idx = Math.max(0, Math.min(bars.length - 1, Math.floor((sx - padL) / stepX)));
-                        setHover2({ x: padL + (idx + 0.5) * stepX, y: sy, idx });
+                        const bar = bars[idx];
+                        if (!bar) return setSyncedHover(null);
+                        setSyncedHover({ source: 2, openTime: bar.openTime, y: sy });
                       }}
-                      onMouseLeave={() => setHover2(null)}
+                      onMouseLeave={() => setSyncedHover(null)}
                     >
                       {[0.2, 0.5, 0.8].map((r) => {
                         const y = padT + plotH * r;
@@ -733,13 +771,18 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                       )}
                       {hover2 && bars[hover2.idx] && (
                         <g pointerEvents="none">
-                          <line x1={hover2.x} y1={padT} x2={hover2.x} y2={H - padB} stroke="rgba(148,163,184,0.5)" strokeDasharray="3 3" />
-                          <line x1={padL} y1={hover2.y} x2={W - padR} y2={hover2.y} stroke="rgba(148,163,184,0.5)" strokeDasharray="3 3" />
-                          <text x={W - padR + 4} y={hover2.y + 3} fill="#facc15" fontSize="8.5" fontFamily="monospace" fontWeight="bold">
-                            {formatPrice(maxP - ((hover2.y - padT) / plotH) * totR)}
-                          </text>
-                          <text x={padL + 4} y={padT + 10} fill="#f8fafc" fontSize="8" fontFamily="monospace">
-                            {formatTs(bars[hover2.idx].openTime)}
+                          <line x1={hover2.x} y1={padT} x2={hover2.x} y2={H - padB} stroke="rgba(250,204,21,0.6)" strokeDasharray="3 3" />
+                          {hover2.y !== null && (
+                            <>
+                              <line x1={padL} y1={hover2.y} x2={W - padR} y2={hover2.y} stroke="rgba(148,163,184,0.5)" strokeDasharray="3 3" />
+                              <text x={W - padR + 4} y={hover2.y + 3} fill="#facc15" fontSize="8.5" fontFamily="monospace" fontWeight="bold">
+                                {formatPrice(maxP - ((hover2.y - padT) / plotH) * totR)}
+                              </text>
+                            </>
+                          )}
+                          <rect x={padL + 2} y={padT + 1} width={Math.min(300, plotW - 4)} height={13} rx={2} fill="rgba(9,13,22,0.85)" />
+                          <text x={padL + 5} y={padT + 10} fill="#f8fafc" fontSize="8" fontFamily="monospace">
+                            {formatTs(bars[hover2.idx].openTime)} • C:{formatPrice(bars[hover2.idx].close)} • VWAP:{formatPrice(c.vwap[hover2.idx] ?? 0)}
                           </text>
                         </g>
                       )}
@@ -779,6 +822,16 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                   .map((p, i) => `${i === 0 ? "M" : "L"} ${(padL + (i + 0.5) * stepX).toFixed(1)} ${yPrice3(p).toFixed(1)}`)
                   .join(" ");
 
+                const hover3Idx = syncedHover ? findBarIndexByTime(c.bars, syncedHover.openTime) : -1;
+                const hover3 =
+                  hover3Idx >= 0
+                    ? {
+                        idx: hover3Idx,
+                        x: padL + (hover3Idx + 0.5) * stepX,
+                        y: syncedHover?.source === 3 ? syncedHover.y : null,
+                      }
+                    : null;
+
                 const hoverMarker = hover3
                   ? c.markers.find((m) => m.barIndex === hover3.idx)
                   : undefined;
@@ -801,11 +854,13 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                         const rect = e.currentTarget.getBoundingClientRect();
                         const sx = ((e.clientX - rect.left) / rect.width) * W;
                         const sy = ((e.clientY - rect.top) / rect.height) * H;
-                        if (sx < padL || sx > W - padR || sy < padT || sy > H - padB) return setHover3(null);
+                        if (sx < padL || sx > W - padR || sy < padT || sy > H - padB) return setSyncedHover(null);
                         const idx = Math.max(0, Math.min(vals.length - 1, Math.floor((sx - padL) / stepX)));
-                        setHover3({ x: padL + (idx + 0.5) * stepX, y: sy, idx });
+                        const bar = c.bars[idx];
+                        if (!bar) return setSyncedHover(null);
+                        setSyncedHover({ source: 3, openTime: bar.openTime, y: sy });
                       }}
-                      onMouseLeave={() => setHover3(null)}
+                      onMouseLeave={() => setSyncedHover(null)}
                     >
                       {[0.2, 0.5, 0.8].map((r) => {
                         const y = padT + plotH * r;
@@ -870,13 +925,18 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                       </text>
                       {hover3 && c.bars[hover3.idx] && (
                         <g pointerEvents="none">
-                          <line x1={hover3.x} y1={padT} x2={hover3.x} y2={H - padB} stroke="rgba(148,163,184,0.5)" strokeDasharray="3 3" />
-                          <line x1={padL} y1={hover3.y} x2={W - padR} y2={hover3.y} stroke="rgba(148,163,184,0.5)" strokeDasharray="3 3" />
-                          <text x={W - padR + 4} y={hover3.y + 3} fill="#facc15" fontSize="8" fontFamily="monospace" fontWeight="bold">
-                            {formatCompact(maxV - ((hover3.y - padT) / plotH) * totR)}
-                          </text>
-                          <text x={padL + 4} y={padT + 10} fill="#f8fafc" fontSize="8" fontFamily="monospace">
-                            {formatTs(c.bars[hover3.idx].openTime)} • Giá: {formatPrice(c.bars[hover3.idx].close)}
+                          <line x1={hover3.x} y1={padT} x2={hover3.x} y2={H - padB} stroke="rgba(250,204,21,0.6)" strokeDasharray="3 3" />
+                          {hover3.y !== null && (
+                            <>
+                              <line x1={padL} y1={hover3.y} x2={W - padR} y2={hover3.y} stroke="rgba(148,163,184,0.5)" strokeDasharray="3 3" />
+                              <text x={W - padR + 4} y={hover3.y + 3} fill="#facc15" fontSize="8" fontFamily="monospace" fontWeight="bold">
+                                {formatCompact(maxV - ((hover3.y - padT) / plotH) * totR)}
+                              </text>
+                            </>
+                          )}
+                          <rect x={padL + 2} y={padT + 1} width={Math.min(340, plotW - 4)} height={13} rx={2} fill="rgba(9,13,22,0.85)" />
+                          <text x={padL + 5} y={padT + 10} fill="#f8fafc" fontSize="8" fontFamily="monospace">
+                            {formatTs(c.bars[hover3.idx].openTime)} • CVD:{formatCompact(vals[hover3.idx] ?? 0)} • Giá:{formatPrice(c.bars[hover3.idx].close)}
                             {hoverMarker ? ` • ${hoverMarker.label}` : ""}
                           </text>
                         </g>
@@ -914,6 +974,15 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                 const signalPath = signalEma9
                   .map((v, i) => `${i === 0 ? "M" : "L"} ${(padL + (i + 0.5) * stepX).toFixed(1)} ${yOf(v).toFixed(1)}`)
                   .join(" ");
+                const hover4Idx = syncedHover ? findBarIndexByTime(c.bars, syncedHover.openTime) : -1;
+                const hover4 =
+                  hover4Idx >= 0
+                    ? {
+                        idx: hover4Idx,
+                        x: padL + (hover4Idx + 0.5) * stepX,
+                        y: syncedHover?.source === 4 ? syncedHover.y : null,
+                      }
+                    : null;
 
                 return (
                   <div className="flex flex-col rounded-xl border border-border bg-transparent p-3">
@@ -933,11 +1002,13 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                         const rect = e.currentTarget.getBoundingClientRect();
                         const sx = ((e.clientX - rect.left) / rect.width) * W;
                         const sy = ((e.clientY - rect.top) / rect.height) * H;
-                        if (sx < padL || sx > W - padR || sy < padT || sy > H - padB) return setHover4(null);
+                        if (sx < padL || sx > W - padR || sy < padT || sy > H - padB) return setSyncedHover(null);
                         const idx = Math.max(0, Math.min(vals.length - 1, Math.floor((sx - padL) / stepX)));
-                        setHover4({ x: padL + (idx + 0.5) * stepX, y: sy, idx });
+                        const bar = c.bars[idx];
+                        if (!bar) return setSyncedHover(null);
+                        setSyncedHover({ source: 4, openTime: bar.openTime, y: sy });
                       }}
-                      onMouseLeave={() => setHover4(null)}
+                      onMouseLeave={() => setSyncedHover(null)}
                     >
                       {[0.2, 0.5, 0.8].map((r) => {
                         const y = padT + plotH * r;
@@ -974,9 +1045,12 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                       </text>
                       {hover4 && c.bars[hover4.idx] && (
                         <g pointerEvents="none">
-                          <line x1={hover4.x} y1={padT} x2={hover4.x} y2={H - padB} stroke="rgba(148,163,184,0.5)" strokeDasharray="3 3" />
-                          <line x1={padL} y1={hover4.y} x2={W - padR} y2={hover4.y} stroke="rgba(148,163,184,0.5)" strokeDasharray="3 3" />
-                          <text x={padL + 4} y={padT + 10} fill="#f8fafc" fontSize="8" fontFamily="monospace">
+                          <line x1={hover4.x} y1={padT} x2={hover4.x} y2={H - padB} stroke="rgba(250,204,21,0.6)" strokeDasharray="3 3" />
+                          {hover4.y !== null && (
+                            <line x1={padL} y1={hover4.y} x2={W - padR} y2={hover4.y} stroke="rgba(148,163,184,0.5)" strokeDasharray="3 3" />
+                          )}
+                          <rect x={padL + 2} y={padT + 1} width={Math.min(260, plotW - 4)} height={13} rx={2} fill="rgba(9,13,22,0.85)" />
+                          <text x={padL + 5} y={padT + 10} fill="#f8fafc" fontSize="8" fontFamily="monospace">
                             {formatTs(c.bars[hover4.idx].openTime)} • F: {(vals[hover4.idx] ?? 0).toFixed(2)} • Sig: {(signalEma9[hover4.idx] ?? 0).toFixed(2)}
                           </text>
                         </g>
