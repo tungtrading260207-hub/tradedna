@@ -370,8 +370,19 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [confirmCloseAll, setConfirmCloseAll] = useState(false);
   const [closingAll, setClosingAll] = useState(false);
+  const [confirmCloseOrderId, setConfirmCloseOrderId] = useState<string | null>(null);
+  const [closingOrderId, setClosingOrderId] = useState<string | null>(null);
   const [paperResetOpen, setPaperResetOpen] = useState(false);
   const [paperCapInput, setPaperCapInput] = useState("10000");
+
+  const formatMicroPrice = (val: number, refPrice: number): string => {
+    if (!Number.isFinite(val)) return "—";
+    if (refPrice > 0 && refPrice < 0.001) return val.toFixed(7);
+    if (refPrice > 0 && refPrice < 0.01) return val.toFixed(6);
+    if (refPrice > 0 && refPrice < 0.1) return val.toFixed(5);
+    if (refPrice > 0 && refPrice < 1) return val.toFixed(4);
+    return String(val);
+  };
 
   // Form state cho Cấu hình vốn & Vault
   const [draftConfig, setDraftConfig] = useState<EngineConfig | null>(null);
@@ -606,13 +617,26 @@ export default function App() {
   };
 
   const handleCloseOrder = async (clientOrderId: string) => {
-    if (!window.desktopApi) return;
-    const res = await window.desktopApi.closeOrder(clientOrderId, "Đóng thủ công trên UI");
-    if (res.ok) {
-      if (res.snapshot) setExecutionSnap(res.snapshot);
-      setNotice({ type: "ok", text: "Đã xử lý đóng/hủy lệnh." });
-    } else {
-      setNotice({ type: "err", text: res.error ?? "Lỗi đóng lệnh." });
+    if (!window.desktopApi || closingOrderId === clientOrderId) return;
+    if (confirmCloseOrderId !== clientOrderId) {
+      setConfirmCloseOrderId(clientOrderId);
+      setTimeout(() => {
+        setConfirmCloseOrderId((prev) => (prev === clientOrderId ? null : prev));
+      }, 3500);
+      return;
+    }
+    setConfirmCloseOrderId(null);
+    setClosingOrderId(clientOrderId);
+    try {
+      const res = await window.desktopApi.closeOrder(clientOrderId, "Đóng thủ công trên UI");
+      if (res.ok) {
+        if (res.snapshot) setExecutionSnap(res.snapshot);
+        setNotice({ type: "ok", text: "Đã xử lý đóng/hủy lệnh." });
+      } else {
+        setNotice({ type: "err", text: res.error ?? "Lỗi đóng lệnh." });
+      }
+    } finally {
+      setClosingOrderId((prev) => (prev === clientOrderId ? null : prev));
     }
   };
 
@@ -1930,14 +1954,6 @@ export default function App() {
                       .filter((o) => o.status === "ACTIVE" || o.status === "PENDING")
                       .map((o) => o.symbol)
                   );
-                  const formatMicroPrice = (val: number, refPrice: number): string => {
-                    if (!Number.isFinite(val)) return "—";
-                    if (refPrice > 0 && refPrice < 0.001) return val.toFixed(7);
-                    if (refPrice > 0 && refPrice < 0.01) return val.toFixed(6);
-                    if (refPrice > 0 && refPrice < 0.1) return val.toFixed(5);
-                    if (refPrice > 0 && refPrice < 1) return val.toFixed(4);
-                    return String(val);
-                  };
                   const toggleForecastSort = (key: "symbol" | "score" | "rr" | "state") => {
                     if (forecastSortKey === key) {
                       setForecastSortDir((d) => (d === "desc" ? "asc" : "desc"));
@@ -2412,13 +2428,28 @@ export default function App() {
                     Đang chạy: {executionSnap?.activeCount ?? 0} • Đã chốt: {executionSnap?.totalClosedTrades ?? 0}
                   </div>
                   {(executionSnap?.openOrders ?? []).length > 0 && (() => {
-                    const longs = (executionSnap?.openOrders ?? []).filter((o) => o.side === "LONG").length;
-                    const shorts = (executionSnap?.openOrders ?? []).filter((o) => o.side === "SHORT").length;
+                    const orders = executionSnap?.openOrders ?? [];
+                    const longs = orders.filter((o) => o.side === "LONG").length;
+                    const shorts = orders.filter((o) => o.side === "SHORT").length;
                     const oneSided = (longs === 0 || shorts === 0) && longs + shorts >= 3;
+                    const openRiskPct = orders.reduce((acc, o) => {
+                      let isBe = false;
+                      try {
+                        isBe = Boolean((JSON.parse(o.metaJson) as { breakevenMoved?: boolean }).breakevenMoved);
+                      } catch {
+                        // ignore
+                      }
+                      return acc + (isBe ? 0 : o.riskPct || 0);
+                    }, 0);
                     return (
-                      <div className={`mt-0.5 font-mono text-[10px] ${oneSided ? "text-amber-400" : "text-muted-foreground"}`}>
-                        Hướng: {longs} LONG • {shorts} SHORT {oneSided ? "(Dồn 1 chiều)" : ""}
-                      </div>
+                      <>
+                        <div className={`mt-0.5 font-mono text-[10px] ${oneSided ? "text-amber-400" : "text-muted-foreground"}`}>
+                          Hướng: {longs} LONG • {shorts} SHORT {oneSided ? "(Dồn 1 chiều)" : ""}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[10px] text-rose-400">
+                          Rủi ro đang treo (SL): {openRiskPct > 0 ? `-${openRiskPct.toFixed(1)}%` : "0% (Đã dời BE)"}
+                        </div>
+                      </>
                     );
                   })()}
                 </div>
@@ -2454,7 +2485,7 @@ export default function App() {
                       <tr className="border-b border-border text-[11px] uppercase text-muted-foreground">
                         <th className="py-2 pr-3">Mã / Hướng</th>
                         <th className="py-2 pr-3">Trạng thái</th>
-                        <th className="py-2 pr-3 text-right">Entry / SL / TP</th>
+                        <th className="py-2 pr-3 text-right">Entry / SL / TP & R:R</th>
                         <th className="py-2 pr-3 text-right">Quy mô / Ký quỹ</th>
                         <th className="py-2 pr-3 text-right">PnL (USDT)</th>
                         <th className="py-2 text-right">Thao tác</th>
@@ -2493,6 +2524,20 @@ export default function App() {
                           }
                           const notionalUsd = Math.round(o.qty * o.entryPrice * 100) / 100;
                           const marginUsd = Math.round((notionalUsd / Math.max(1, o.leverage)) * 100) / 100;
+                          const curLivePrice = livePrices[o.symbol]?.p ?? 0;
+                          const riskDist = Math.abs(o.entryPrice - o.slPrice);
+                          const rewardDist = Math.abs(o.tpPrice - o.entryPrice);
+                          const plannedRR = riskDist > 0 && rewardDist > 0 ? Math.round((rewardDist / riskDist) * 100) / 100 : 0;
+                          const currentR =
+                            curLivePrice > 0 && riskDist > 0
+                              ? Math.round(
+                                  (((o.side === "LONG" ? curLivePrice - o.entryPrice : o.entryPrice - curLivePrice) /
+                                    riskDist) *
+                                    100)
+                                ) / 100
+                              : null;
+                          const isConfirming = confirmCloseOrderId === o.clientOrderId;
+                          const isClosing = closingOrderId === o.clientOrderId;
                           return (
                           <tr
                             key={o.clientOrderId}
@@ -2506,7 +2551,24 @@ export default function App() {
                                 <span className="mr-1.5 font-mono text-[10px] text-muted-foreground">
                                   #{idx + 1}
                                 </span>
-                                <span className="font-mono font-bold text-primary">{o.symbol}</span>{" "}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setActiveTab("analysis");
+                                    if (window.desktopApi) {
+                                      void window.desktopApi
+                                        .setFocusedAsset(o.symbol, singleAnalysis?.interval ?? "1h")
+                                        .then((res) => {
+                                          if (res.ok && res.bundle) setSingleAnalysis(res.bundle);
+                                        });
+                                    }
+                                  }}
+                                  title="Bấm để mở Phân tích Mã đơn"
+                                  className="font-mono font-bold text-primary underline-offset-2 hover:underline"
+                                >
+                                  {o.symbol}
+                                </button>{" "}
                                 <span
                                   className={`font-bold ${
                                     o.side === "LONG" ? "text-emerald-400" : "text-rose-400"
@@ -2517,19 +2579,32 @@ export default function App() {
                               </div>
                               <div className="text-[10px] text-muted-foreground">
                                 Mở lúc: {formatTime(o.createdAt)}{" "}
-                                {liqPriceVal > 0 ? `• Liq: ${liqPriceVal}` : ""}{" "}
+                                {liqPriceVal > 0 ? `• Liq: ${formatMicroPrice(liqPriceVal, o.entryPrice)}` : ""}{" "}
                                 {entryFeeText ? `• ${entryFeeText}` : ""}
                               </div>
                             </td>
                             <td className="py-2 pr-3 font-mono text-[11px] text-sky-400">
-                              {o.status} ({o.mode})
+                              <div>{o.status} ({o.mode})</div>
+                              {curLivePrice > 0 && (
+                                <div className="text-[10px] text-foreground">
+                                  Live: {formatMicroPrice(curLivePrice, o.entryPrice)}
+                                </div>
+                              )}
                             </td>
                             <td className="py-2 pr-3 text-right font-mono text-[11px]">
-                              <div>E: {o.entryPrice}</div>
+                              <div>E: {formatMicroPrice(o.entryPrice, o.entryPrice)}</div>
                               <div className={isBeMoved ? "text-emerald-400" : "text-rose-400"}>
-                                SL: {o.slPrice} {isBeMoved ? "(BE)" : ""}
+                                SL: {formatMicroPrice(o.slPrice, o.entryPrice)} {isBeMoved ? "(BE)" : ""}
                               </div>
-                              <div className="text-emerald-400">TP: {o.tpPrice}</div>
+                              <div className="text-emerald-400">TP: {formatMicroPrice(o.tpPrice, o.entryPrice)}</div>
+                              <div className="text-[10px] text-sky-400">
+                                {isBeMoved ? "BE (0 Risk)" : plannedRR > 0 ? `R:R 1:${plannedRR}` : "R:R —"}
+                                {currentR !== null ? (
+                                  <span className={currentR >= 0 ? "text-emerald-400" : "text-rose-400"}>
+                                    {" "}• {currentR >= 0 ? "+" : ""}{currentR}R
+                                  </span>
+                                ) : null}
+                              </div>
                             </td>
                             <td className="py-2 pr-3 text-right font-mono">
                               <div className="text-[11px] font-semibold text-foreground">
@@ -2553,13 +2628,24 @@ export default function App() {
                             </td>
                             <td className="py-2 text-right">
                               <button
+                                disabled={isClosing}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   void handleCloseOrder(o.clientOrderId);
                                 }}
-                                className="rounded border border-rose-500/50 bg-transparent px-2.5 py-1 text-[11px] font-semibold text-rose-400 hover:border-rose-400"
+                                className={`rounded border px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
+                                  isConfirming
+                                    ? "border-rose-400 bg-rose-500/20 text-rose-300"
+                                    : "border-rose-500/50 bg-transparent text-rose-400 hover:border-rose-400"
+                                }`}
                               >
-                                {o.status === "PENDING" ? "Hủy lệnh" : "Đóng lệnh"}
+                                {isClosing
+                                  ? "Đang đóng..."
+                                  : isConfirming
+                                  ? "Xác nhận?"
+                                  : o.status === "PENDING"
+                                  ? "Hủy lệnh"
+                                  : "Đóng lệnh"}
                               </button>
                             </td>
                           </tr>
@@ -2591,25 +2677,69 @@ export default function App() {
                       <tr className="border-b border-border text-[11px] uppercase text-muted-foreground">
                         <th className="py-2 pr-3">Thời gian</th>
                         <th className="py-2 pr-3">Mã / Hướng</th>
-                        <th className="py-2 pr-3">Trạng thái</th>
-                        <th className="py-2 pr-3 text-right">Entry</th>
+                        <th className="py-2 pr-3">Trạng thái / Lý do</th>
+                        <th className="py-2 pr-3 text-right">Entry → Exit</th>
                         <th className="py-2 text-right">PnL (USDT)</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {(executionSnap?.closedOrders ?? []).map((o) => (
+                      {(executionSnap?.closedOrders ?? []).map((o) => {
+                        let exitPrice: number | undefined;
+                        let closeReasonText = "";
+                        try {
+                          const m = JSON.parse(o.metaJson) as { exitPrice?: number; closeReason?: string };
+                          exitPrice = m.exitPrice;
+                          closeReasonText = m.closeReason ?? "";
+                        } catch {
+                          // ignore
+                        }
+                        const reasonLabel =
+                          closeReasonText === "TAKE_PROFIT"
+                            ? "Chạm TP"
+                            : closeReasonText === "STOP_LOSS"
+                            ? "Chạm SL"
+                            : closeReasonText === "EXCHANGE_SL_TP_OR_MANUAL"
+                            ? "Khớp SL/TP hoặc đóng trên sàn"
+                            : closeReasonText === "CANCELLED_ON_EXCHANGE"
+                            ? "Hủy trên sàn"
+                            : closeReasonText === "EMERGENCY_CLOSE_SL_TP_FAILED"
+                            ? "Đóng khẩn cấp (lỗi SL/TP)"
+                            : closeReasonText;
+                        return (
                         <tr key={o.clientOrderId} className="border-b border-border/40 bg-transparent">
                           <td className="py-2 pr-3 font-mono text-[11px] text-muted-foreground">
                             {formatTime(o.updatedAt)}
                           </td>
                           <td className="py-2 pr-3 font-mono">
-                            <span className="font-bold text-primary">{o.symbol}</span>{" "}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveTab("analysis");
+                                if (window.desktopApi) {
+                                  void window.desktopApi
+                                    .setFocusedAsset(o.symbol, singleAnalysis?.interval ?? "1h")
+                                    .then((res) => {
+                                      if (res.ok && res.bundle) setSingleAnalysis(res.bundle);
+                                    });
+                                }
+                              }}
+                              title="Bấm để mở Phân tích Mã đơn"
+                              className="font-bold text-primary underline-offset-2 hover:underline"
+                            >
+                              {o.symbol}
+                            </button>{" "}
                             <span className={o.side === "LONG" ? "text-emerald-400" : "text-rose-400"}>
                               {o.side}
                             </span>
                           </td>
-                          <td className="py-2 pr-3 text-[11px] text-muted-foreground">{o.status}</td>
-                          <td className="py-2 pr-3 text-right font-mono">{o.entryPrice}</td>
+                          <td className="py-2 pr-3 text-[11px] text-muted-foreground">
+                            <div>{o.status} ({o.mode})</div>
+                            {reasonLabel && <div className="text-[10px] text-sky-400">{reasonLabel}</div>}
+                          </td>
+                          <td className="py-2 pr-3 text-right font-mono text-[11px]">
+                            {formatMicroPrice(o.entryPrice, o.entryPrice)}
+                            {exitPrice ? ` → ${formatMicroPrice(exitPrice, o.entryPrice)}` : ""}
+                          </td>
                           <td
                             className={`py-2 text-right font-mono font-bold ${
                               o.pnl > 0
@@ -2628,7 +2758,8 @@ export default function App() {
                             </div>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
