@@ -119,5 +119,10 @@ describe("MrTung Brain Chat Local", () => {
     expect(tvRes.intent).toBe("TERMINAL_AND_TV_GUIDE");
     expect(tvRes.text).toContain("ChronoFractal");
     expect(tvRes.text).toContain("TradingView");
+
+    const tsRes = askMrTungBrain("Tại sao tiền ví bị trừ mà không thấy lệnh chạy, có phải lỗi cần bảo trì không?", sampleCtx);
+    expect(tsRes.intent).toBe("TROUBLESHOOTING_MATRIX_GUIDE");
+    expect(tsRes.text).toContain("EMERGENCY_CLOSE_SL_TP_FAILED");
+    expect(tsRes.text).toContain("Regime Shield");
   });
 });

@@ -41,6 +41,20 @@ export interface AccountVerifyResult {
   error?: string;
 }
 
+export class EmergencyClosedOrderError extends Error {
+  readonly exchangeOrderId: string;
+  readonly filledPrice: number;
+  readonly filledQty: number;
+
+  constructor(message: string, meta: { exchangeOrderId: string; filledPrice: number; filledQty: number }) {
+    super(message);
+    this.name = "EmergencyClosedOrderError";
+    this.exchangeOrderId = meta.exchangeOrderId;
+    this.filledPrice = meta.filledPrice;
+    this.filledQty = meta.filledQty;
+  }
+}
+
 export class BinanceTradeClient {
   private readonly breaker: CircuitBreaker;
   private readonly testnetBaseUrlByKey = new Map<string, string>();
@@ -446,10 +460,15 @@ export class BinanceTradeClient {
         } catch {
           // Ghi nhận lỗi khẩn cấp
         }
-        throw new Error(
+        throw new EmergencyClosedOrderError(
           `Đặt SL/TP trên Binance thất bại nên đã tự động hủy/đóng bảo vệ vị thế: ${
             slTpErr instanceof Error ? slTpErr.message : String(slTpErr)
-          }`
+          }`,
+          {
+            exchangeOrderId: String(res.orderId),
+            filledPrice: filledPrice > 0 ? filledPrice : params.entryPrice,
+            filledQty: actualQty,
+          }
         );
       }
     }

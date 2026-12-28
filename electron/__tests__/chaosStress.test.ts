@@ -188,7 +188,11 @@ describe("Bước 5 — Chaos Simulation & Stress Test 24/7", () => {
 
       expect(emergencyClosed).toBe(true);
       expect(cancelledAll).toBe(true);
-      expect(db.getOrders(10)).toHaveLength(0);
+      const orders = db.getOrders(10);
+      expect(orders).toHaveLength(1);
+      expect(orders[0].status).toBe("CLOSED");
+      expect(orders[0].pnl).toBeLessThan(0);
+      expect(orders[0].metaJson).toContain("EMERGENCY_CLOSE_SL_TP_FAILED");
     } finally {
       db.close();
     }

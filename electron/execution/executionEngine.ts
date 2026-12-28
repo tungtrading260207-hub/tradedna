@@ -4,6 +4,7 @@ import type { SymbolExchangeSpec } from "../market/binanceFapi";
 import type { LocalDatabase, OrderRecord, RiskAndEngineConfig } from "../storage/sqlite";
 import {
   BinanceTradeClient,
+  EmergencyClosedOrderError,
   type AccountVerifyResult,
   type BinanceTradeCredentials,
 } from "./binanceTradeClient";
@@ -665,47 +666,94 @@ export class ExecutionEngine {
       }
       let res: { exchangeOrderId: string; filledPrice: number; filledQty: number };
       try {
-        res = await this.tradeClient.placeOrderWithSlTp(this.credentials, {
-          clientOrderId,
-          symbol: input.symbol,
-          side: input.side,
-          orderType: input.orderType,
-          qty,
-          entryPrice: entryPriceNorm,
-          slPrice: slPriceNorm,
-          tpPrice: tpPriceNorm,
-        });
-      } catch (orderErr) {
-        const errMsg = orderErr instanceof Error ? orderErr.message : String(orderErr);
-        if (errMsg.includes("-4005") || errMsg.toLowerCase().includes("max quantity")) {
-          await this.ensureLotLimitsLoaded(this.credentials, true);
-          const refreshedMax = this.getEffectiveMaxQty(input.symbol, input.orderType);
-          const fallbackRaw = refreshedMax > 0 && refreshedMax < qty ? refreshedMax : qty * 0.5;
-          const retryQty = spec
-            ? quantizeByStep(fallbackRaw, spec.stepSize, spec.minQty)
-            : quantizeQty(fallbackRaw, input.entryPrice);
-          if (retryQty > 0 && retryQty < qty && retryQty * entryPriceNorm >= minNotional) {
-            this.db.appendLog(
-              "INFO",
-              "execution",
-              `[LIVE] ${input.symbol} chạm trần maxQty (-4005) với qty=${qty}. Tự động hạ khối lượng xuống ${retryQty} và đặt lại ngay.`
-            );
-            res = await this.tradeClient.placeOrderWithSlTp(this.credentials, {
-              clientOrderId: `${clientOrderId}_R1`,
-              symbol: input.symbol,
-              side: input.side,
-              orderType: input.orderType,
-              qty: retryQty,
-              entryPrice: entryPriceNorm,
-              slPrice: slPriceNorm,
-              tpPrice: tpPriceNorm,
-            });
+        try {
+          res = await this.tradeClient.placeOrderWithSlTp(this.credentials, {
+            clientOrderId,
+            symbol: input.symbol,
+            side: input.side,
+            orderType: input.orderType,
+            qty,
+            entryPrice: entryPriceNorm,
+            slPrice: slPriceNorm,
+            tpPrice: tpPriceNorm,
+          });
+        } catch (orderErr) {
+          const errMsg = orderErr instanceof Error ? orderErr.message : String(orderErr);
+          if (errMsg.includes("-4005") || errMsg.toLowerCase().includes("max quantity")) {
+            await this.ensureLotLimitsLoaded(this.credentials, true);
+            const refreshedMax = this.getEffectiveMaxQty(input.symbol, input.orderType);
+            const fallbackRaw = refreshedMax > 0 && refreshedMax < qty ? refreshedMax : qty * 0.5;
+            const retryQty = spec
+              ? quantizeByStep(fallbackRaw, spec.stepSize, spec.minQty)
+              : quantizeQty(fallbackRaw, input.entryPrice);
+            if (retryQty > 0 && retryQty < qty && retryQty * entryPriceNorm >= minNotional) {
+              this.db.appendLog(
+                "INFO",
+                "execution",
+                `[LIVE] ${input.symbol} chạm trần maxQty (-4005) với qty=${qty}. Tự động hạ khối lượng xuống ${retryQty} và đặt lại ngay.`
+              );
+              res = await this.tradeClient.placeOrderWithSlTp(this.credentials, {
+                clientOrderId: `${clientOrderId}_R1`,
+                symbol: input.symbol,
+                side: input.side,
+                orderType: input.orderType,
+                qty: retryQty,
+                entryPrice: entryPriceNorm,
+                slPrice: slPriceNorm,
+                tpPrice: tpPriceNorm,
+              });
+            } else {
+              throw orderErr;
+            }
           } else {
             throw orderErr;
           }
-        } else {
-          throw orderErr;
         }
+      } catch (liveErr) {
+        if (liveErr instanceof EmergencyClosedOrderError) {
+          let realizedPnl: number | null = null;
+          if (typeof this.tradeClient.fetchRecentNetIncome === "function") {
+            await new Promise((r) => setTimeout(r, 350));
+            realizedPnl = await this.tradeClient.fetchRecentNetIncome(
+              this.credentials,
+              input.symbol,
+              now - 10_000
+            );
+          }
+          const estTwoWayFee = Math.round(liveErr.filledPrice * liveErr.filledQty * 0.001 * 100) / 100;
+          const recordedPnl = realizedPnl !== null ? realizedPnl : -estTwoWayFee;
+          const closedAt = Date.now();
+          this.db.upsertOrder({
+            clientOrderId,
+            exchangeOrderId: liveErr.exchangeOrderId,
+            symbol: input.symbol,
+            side: input.side,
+            mode: "LIVE",
+            status: "CLOSED",
+            entryPrice: liveErr.filledPrice,
+            slPrice: slPriceNorm,
+            tpPrice: tpPriceNorm,
+            qty: liveErr.filledQty,
+            leverage: lev,
+            riskPct: effectiveRiskPct,
+            pnl: recordedPnl,
+            createdAt: now,
+            updatedAt: closedAt,
+            metaJson: JSON.stringify({
+              orderType: input.orderType,
+              isManualTerminal: Boolean(input.isManualTerminal),
+              reason: input.reason ?? "Thủ công 1-Click",
+              closeReason: "EMERGENCY_CLOSE_SL_TP_FAILED",
+              error: liveErr.message,
+            }),
+          });
+          this.db.appendLog(
+            "ERROR",
+            "execution",
+            `[LIVE] Đã ghi nhận Nhật ký lệnh đóng khẩn cấp ${input.symbol} (SL/TP lỗi): Net PnL $${recordedPnl}`
+          );
+        }
+        throw liveErr;
       }
       exchangeOrderId = res.exchangeOrderId;
       actualEntryPrice = res.filledPrice;

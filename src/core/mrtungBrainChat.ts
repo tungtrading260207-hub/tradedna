@@ -164,13 +164,20 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
   }
 
   const explicitSymbol = detectMentionedSymbol(norm, ctx);
+  const isSystemOrTroubleshoot =
+    !explicitSymbol &&
+    /(tai sao.*(tien|vi|bi tru|khong thay|khong vao|khong dat|loi|bao tri|he thong)|mat tien|hut tien|lech so du|khong khop|treo 35s|websocket|ws-fapi|-4005|-4120|-2015|-2008|-4048|-4061|bao tri|sua loi|tat cuong buc|mat dien|tat app|lay key|tao key|tao api|api key|huong dan|phan tich ma|tradingview)/.test(
+      norm
+    );
   const isDeepDive =
     !explicitSymbol &&
+    !isSystemOrTroubleshoot &&
     /(chi tiet|sau hon|tai sao|vi sao|giai thich|cu the|vi du|co bay|thanh khoan|funding|taker|rs )/.test(
       norm
     );
   const isLevel3Tactical =
     !explicitSymbol &&
+    !isSystemOrTroubleshoot &&
     /(diem vao|cat lo|chot loi|doi sl|tranh bay|ne bay|quan tri lenh|tp1|tp2|tp3)/.test(norm);
   const isFollowUp =
     !explicitSymbol &&
@@ -509,6 +516,41 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
         "   • Đã bật **Keep-Alive**: anh chuyển qua lại giữa các tab trong app sẽ **không bị tải lại hay mất nét vẽ**.\n" +
         "3. **Quy trình phối hợp tối ưu hiệu năng:**\n" +
         "   • Bước 1: Xem `Xếp hạng Ngành` tìm ngành hút tiền → Bước 2: Lọc `Kèo Vàng Dự phóng` → Bước 3: Kiểm chứng lại 4 tầng ở `Phân tích Mã đơn` & soi thêm cản trên `Biểu đồ TradingView` → Bước 4: Quản lý tập trung tại `Lệnh & Quản trị Rủi ro`.",
+    };
+  }
+
+  // 2F. Ma trận Xử lý Sự cố & Giải đáp hiện tượng thực tế cho Nhà đầu tư (Troubleshoot Matrix)
+  if (
+    !explicitSymbol &&
+    /(tai sao|sao lai|mat tien|hut tien|bi tru|lech so du|khong khop|hoang mang|khong thay lenh|khong vao lenh|khong dat lenh|dung im|treo 35s|websocket|ws-fapi|-4005|-4120|bao tri|sua loi|co phai loi)/.test(
+      norm
+    )
+  ) {
+    return {
+      intent: "TROUBLESHOOTING_MATRIX_GUIDE",
+      resolvedSymbol: null,
+      resolvedSector: null,
+      followUpSuggestions: [
+        "Tắt app đột ngột lệnh có sao không?",
+        "Cách tạo API Key & Test Demo?",
+        "Kiểm tra các lệnh đang mở",
+      ],
+      text:
+        "🛠️ **Ma Trận Xử Lý Sự Cố & Giải Đáp Nhà Đầu Tư (Vận Hành Thực Tế):**\n\n" +
+        "**1. Tiền ví giảm / Lệch số dư nhưng không thấy lệnh đang chạy:**\n" +
+        "• *Đóng khẩn cấp bảo vệ vốn:* Nếu lệnh Market vừa khớp trên sàn nhưng bước gắn SL/TP bị sàn từ chối, lá chắn an toàn tự đóng vị thế ngay lập tức để tránh chạy trần không bảo vệ. Giao dịch này được ghi là `CLOSED` (`EMERGENCY_CLOSE_SL_TP_FAILED`) kèm phí 2 chiều trong Nhật ký.\n" +
+        "• *Web Binance chưa F5:* Trình duyệt `demo.binance.com` hoặc Binance đôi khi giữ cache số cũ — hãy bấm **F5** và mở tab **Lịch sử giao dịch** để đối chiếu.\n" +
+        "• *Phí giao dịch & Funding 8h:* Lệnh `CANCELLED` không mất phí; chỉ lệnh đã khớp (`ACTIVE`/`CLOSED`) mới trừ phí sàn + Funding.\n\n" +
+        "**2. Thấy Kèo Vàng (`GOLDEN_TRIGGER`) nhưng Full-Auto không vào lệnh:**\n" +
+        "• *Đây là cơ chế bảo vệ bình thường nếu:* (a) Đã có lệnh cùng mã hoặc **cùng ngành** đang mở ở chế độ hiện tại (Max 1 mã/ngành); (b) Mã đó vừa cắt lỗ trong vòng **6 giờ** (Cooldown); (c) Giá thực tế đã chạy lệch khỏi Entry dự phóng quá `maxEntryDriftPct`; (d) Lá chắn `Regime Shield` tạm khóa vì thị trường đi ngang/nhiễu; (e) Đạt trần `maxOpenPositions` hoặc `Kill-Switch` lỗ ngày đã kích hoạt.\n" +
+        "• *Cách kiểm tra ngay:* Vào **Trung tâm Điều khiển → Nhật ký hệ thống (SQLite)** để xem dòng log `[LIVE] Full-Auto bỏ qua ...` ghi rõ lý do từng mã.\n\n" +
+        "**3. Các cảnh báo kỹ thuật & Mã lỗi sàn thường gặp:**\n" +
+        "• `Luồng WebSocket bị treo quá 35s`: **Bình thường** (do mạng hoặc sàn ngắt nhịp), động cơ tự động nối lại sau 2s, dữ liệu nến & lệnh không bị mất.\n" +
+        "• `-4005 (Quantity greater than max quantity)`: Khối lượng vượt trần `maxQty` của sàn — hệ thống tự kẹp trần và thử đặt lại 1 lần ngay lập tức.\n" +
+        "• `-4120`: Sàn yêu cầu Algo Order API cho SL/TP (hệ thống đã dùng chuẩn `/fapi/v1/algoOrder`).\n" +
+        "• `-2015 / -2008 / -4048 / -4061`: Lỗi cấu hình API Key / IP / Cross / Hedge Mode trên Binance.\n\n" +
+        "**4. Khi nào cần liên hệ Kỹ thuật / Bảo trì:**\n" +
+        "• Khi Nhật ký hệ thống báo lỗi `ERROR` lặp lại liên tục dù đã kiểm tra API Key, One-Way Mode và mạng Internet ổn định, hoặc xuất hiện mã lỗi HTTP 400/500 mới từ sàn Binance. Hãy chụp màn hình **Nhật ký hệ thống** ở Trung tâm Điều khiển để đội ngũ kỹ thuật xử lý chính xác.",
     };
   }
 
