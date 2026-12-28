@@ -109,9 +109,27 @@ function createWindow(): void {
   mainWindow.on("close", (event) => {
     if (!isQuitting) {
       event.preventDefault();
-      mainWindow?.hide();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.hide();
+      }
     }
   });
+
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
+}
+
+/** Gửi IPC xuống Renderer an toàn, tuyệt đối tránh lỗi Object has been destroyed khi app đang tắt. */
+function safeSendToRenderer(channel: string, payload?: unknown): void {
+  if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    const wc = mainWindow.webContents;
+    if (!wc || wc.isDestroyed()) return;
+    wc.send(channel, payload);
+  } catch {
+    // Bỏ qua an toàn nếu cửa sổ vừa bị hủy trong tích tắc giữa lúc kiểm tra và gửi
+  }
 }
 
 function createTray(): void {
@@ -123,8 +141,10 @@ function createTray(): void {
     {
       label: "Mở Bảng Điều Khiển",
       click: () => {
-        mainWindow?.show();
-        mainWindow?.focus();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.show();
+          mainWindow.focus();
+        }
       },
     },
     {
@@ -139,7 +159,6 @@ function createTray(): void {
     {
       label: "Thoát hoàn toàn",
       click: () => {
-        isQuitting = true;
         app.quit();
       },
     },
@@ -147,8 +166,10 @@ function createTray(): void {
 
   tray.setContextMenu(contextMenu);
   tray.on("double-click", () => {
-    mainWindow?.show();
-    mainWindow?.focus();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
   });
 }
 
@@ -188,35 +209,35 @@ function startWorker(): void {
       engineWorker?.postMessage({ type: "START" });
     } else if (msg.type === "STATUS_UPDATE") {
       resolvePending("STATUS_UPDATE", msg.payload);
-      mainWindow?.webContents.send("engine:status-push", msg.payload);
+      safeSendToRenderer("engine:status-push", msg.payload);
     } else if (msg.type === "MARKET_SNAPSHOT") {
       resolvePending("MARKET_SNAPSHOT", msg.payload);
     } else if (msg.type === "MARKET_SNAPSHOT_PUSH") {
-      mainWindow?.webContents.send("market:snapshot-push", msg.payload);
+      safeSendToRenderer("market:snapshot-push", msg.payload);
     } else if (msg.type === "FORECAST_SNAPSHOT") {
       resolvePending("FORECAST_SNAPSHOT", msg.payload);
     } else if (msg.type === "FORECAST_SNAPSHOT_PUSH") {
-      mainWindow?.webContents.send("forecast:snapshot-push", msg.payload);
+      safeSendToRenderer("forecast:snapshot-push", msg.payload);
     } else if (msg.type === "SYMBOL_CHARTS") {
       resolvePending("SYMBOL_CHARTS", msg.payload);
     } else if (msg.type === "SINGLE_ASSET_RESULT") {
       resolvePending("SINGLE_ASSET_RESULT", msg.payload);
     } else if (msg.type === "SINGLE_ASSET_ANALYSIS_PUSH") {
-      mainWindow?.webContents.send("analysis:single-push", msg.payload);
+      safeSendToRenderer("analysis:single-push", msg.payload);
     } else if (msg.type === "TRADABLE_SYMBOLS") {
       resolvePending("TRADABLE_SYMBOLS", msg.payload);
     } else if (msg.type === "ACCOUNT_VERIFY_RESULT") {
       resolvePending("ACCOUNT_VERIFY_RESULT", msg.payload);
     } else if (msg.type === "ACCOUNT_VERIFY_PUSH") {
-      mainWindow?.webContents.send("vault:verify-push", msg.payload);
+      safeSendToRenderer("vault:verify-push", msg.payload);
     } else if (msg.type === "LEVERAGE_BRACKETS") {
       resolvePending("LEVERAGE_BRACKETS", msg.payload);
     } else if (msg.type === "EXECUTION_SNAPSHOT") {
       resolvePending("EXECUTION_SNAPSHOT", msg.payload);
     } else if (msg.type === "EXECUTION_SNAPSHOT_PUSH") {
-      mainWindow?.webContents.send("execution:snapshot-push", msg.payload);
+      safeSendToRenderer("execution:snapshot-push", msg.payload);
     } else if (msg.type === "LIVE_PRICES_PUSH") {
-      mainWindow?.webContents.send("live:prices-push", msg.payload);
+      safeSendToRenderer("live:prices-push", msg.payload);
     } else if (msg.type === "EXECUTION_ACTION_RESULT") {
       resolvePending("EXECUTION_ACTION_RESULT", msg.payload);
     } else if (msg.type === "CONFIG_DATA") {
@@ -330,7 +351,7 @@ if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    if (mainWindow) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
       if (!mainWindow.isVisible()) mainWindow.show();
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
