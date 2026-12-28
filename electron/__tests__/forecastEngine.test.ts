@@ -101,8 +101,8 @@ describe("Bước 3 — Động cơ Dự phóng Đa khung (1D -> 1H -> 5M)", () 
     expect(bundle.timeframes.h1.volMa26.length).toBeGreaterThan(0);
     expect(bundle.timeframes.h1.volMa26.every((v) => v >= 0)).toBe(true);
 
-    // Kiểm chứng prioritySymbols: mã nằm ngoài Top 40 nhưng đang giữ lệnh vẫn được dự phóng liên tục
-    const filler = Array.from({ length: 42 }, (_, i) => ({
+    // Kiểm chứng prioritySymbols: mã nằm ngoài Top 50 nhưng đang giữ lệnh vẫn được dự phóng liên tục
+    const filler = Array.from({ length: 52 }, (_, i) => ({
       ...cleanAssets[0],
       symbol: `TOP${i}USDT`,
     }));
@@ -113,5 +113,29 @@ describe("Bước 3 — Động cơ Dự phóng Đa khung (1D -> 1H -> 5M)", () 
       prioritySymbols: new Set(["SOLUSDT"]),
     });
     expect(snapWithPriority.items.some((i) => i.symbol === "SOLUSDT")).toBe(true);
+
+    // Kiểm chứng Sector Confluence Bonus: mã Leader Ngành thuận sóng được cộng điểm cao hơn mã không phải Leader
+    const followerAsset = { ...cleanAssets[0], symbol: "SOLFOLLOWUSDT" };
+    ringBuffers.set("SOLFOLLOWUSDT:1d", ringBuffers.get("SOLUSDT:1d")!);
+    ringBuffers.set("SOLFOLLOWUSDT:1h", ringBuffers.get("SOLUSDT:1h")!);
+    ringBuffers.set("SOLFOLLOWUSDT:5m", ringBuffers.get("SOLUSDT:5m")!);
+    const snapSector = engine.evaluateAll({
+      cleanAssets: [followerAsset, cleanAssets[0]],
+      ringBuffers,
+      config: DEFAULT_ENGINE_CONFIG,
+      sectors: [
+        {
+          sector: cleanAssets[0].sector,
+          assetCount: 2,
+          totalQuoteVolume24h: 2_000_000_000,
+          weightedChange24hPct: 4.5,
+          leaderSymbol: "SOLUSDT",
+          leaderChange24hPct: 6.0,
+        },
+      ],
+    });
+    const solItem = snapSector.items.find((i) => i.symbol === "SOLUSDT")!;
+    const followItem = snapSector.items.find((i) => i.symbol === "SOLFOLLOWUSDT")!;
+    expect(solItem.score).toBeGreaterThanOrEqual(followItem.score);
   });
 });

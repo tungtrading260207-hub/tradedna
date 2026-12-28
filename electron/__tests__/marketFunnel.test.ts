@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { selectSmartCandidates } from "../market/funnelScheduler";
 import { filterAndGroupBySector, type RawTicker24h } from "../market/junkFilter";
 import { getCryptoSector, isEligibleUsdtPerpSymbol } from "../market/universe";
 
@@ -83,5 +84,45 @@ describe("Bước 2 — Phân ngành & Bộ lọc Siết Mã Rác Động", () =
     expect(res.sectors[0].totalQuoteVolume24h).toBe(200_000_000);
     // Weighted avg = (6*150M + 2*50M) / 200M = 5.00%
     expect(res.sectors[0].weightedChange24hPct).toBe(5);
+  });
+
+  it("Phễu 4 nguồn (selectSmartCandidates) giữ đủ Sector Leader hạng #40 và mã RS tách đàn hạng #45", () => {
+    const assets = Array.from({ length: 55 }, (_, i) => ({
+      symbol: `COIN${i}USDT`,
+      sector: i === 39 ? "AI, DATA NETWORKS & DECENTRALIZED COMPUTE" : "EMERGING / OTHER",
+      lastPrice: 10,
+      priceChangePercent: i === 39 ? 12 : i === 44 ? 9.5 : 0.2,
+      rsVsBtc24h: i === 39 ? 11 : i === 44 ? 8.5 : 0.1,
+      quoteVolume24h: 500_000_000 - i * 5_000_000,
+      tradesCount24h: 100_000,
+      volatility24hPct: i === 44 ? 10 : 1.2,
+      liquidityRankScore: 100 - i,
+      fundingRatePct: 0.01,
+      openInterestUsd: 50_000_000,
+      takerBuyPct1h: 55,
+    }));
+
+    const picked = selectSmartCandidates({
+      cleanAssets: assets,
+      sectors: [
+        {
+          sector: "AI, DATA NETWORKS & DECENTRALIZED COMPUTE",
+          assetCount: 5,
+          totalQuoteVolume24h: 300_000_000,
+          weightedChange24hPct: 7.5,
+          leaderSymbol: "COIN39USDT",
+          leaderChange24hPct: 12,
+        },
+      ],
+      openOrderSymbols: ["COIN54USDT"],
+      maxTotal: 50,
+    });
+
+    const syms = picked.map((a) => a.symbol);
+    expect(syms).toContain("COIN54USDT"); // Nguồn 1: Open Order
+    expect(syms).toContain("COIN0USDT");  // Nguồn 2: Top Volume
+    expect(syms).toContain("COIN39USDT"); // Nguồn 3: Sector Leader ngoài Top 25
+    expect(syms).toContain("COIN44USDT"); // Nguồn 4: RS Breakout ngoài Top 25 và không phải Leader
+    expect(picked.length).toBeLessThanOrEqual(50);
   });
 });

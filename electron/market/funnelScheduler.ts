@@ -14,7 +14,84 @@ import {
   type SingleAssetInterval,
 } from "../forecast/singleAssetAnalyzer";
 import { BinanceFapiClient, BinanceFuturesStream, type FundingSnapshot, type SymbolExchangeSpec } from "./binanceFapi";
-import { filterAndGroupBySector, type CleanAssetItem, type JunkFilterResult, type RawTicker24h } from "./junkFilter";
+import {
+  filterAndGroupBySector,
+  type CleanAssetItem,
+  type JunkFilterResult,
+  type RawTicker24h,
+  type SectorSummary,
+} from "./junkFilter";
+
+/**
+ * Phễu chọn Ứng viên Thông minh 4 Nguồn (tối đa maxTotal = 50 mã):
+ * 1. Toàn bộ mã đang giữ lệnh (openOrderSymbols) — ưu tiên tuyệt đối
+ * 2. Top 25 mã thanh khoản cao nhất (xương sống thị trường)
+ * 3. Top 15 mã Leader đang kéo sóng các ngành mạnh nhất (tăng & giảm)
+ * 4. Top 10 mã tách đàn (|RS vs BTC| >= 1.5% & biên độ khỏe) ngoài Top thanh khoản
+ */
+export function selectSmartCandidates(params: {
+  cleanAssets: CleanAssetItem[];
+  sectors: SectorSummary[];
+  openOrderSymbols: string[];
+  maxTotal?: number;
+}): CleanAssetItem[] {
+  const maxTotal = Math.max(20, params.maxTotal ?? 50);
+  const assetBySym = new Map(params.cleanAssets.map((a) => [a.symbol, a]));
+  const picked: CleanAssetItem[] = [];
+  const seen = new Set<string>();
+
+  const pushSym = (sym: string) => {
+    if (seen.has(sym)) return;
+    const item = assetBySym.get(sym);
+    if (!item) return;
+    seen.add(sym);
+    picked.push(item);
+  };
+
+  // Nguồn 1: Mã đang giữ lệnh
+  for (const sym of params.openOrderSymbols) pushSym(sym);
+
+  // Nguồn 2: Top 25 thanh khoản
+  for (const asset of params.cleanAssets.slice(0, 25)) {
+    if (picked.length >= maxTotal) break;
+    pushSym(asset.symbol);
+  }
+
+  // Nguồn 3: Top 15 Sector Leaders kéo sóng (sắp xếp theo |weightedChange24hPct| giảm dần)
+  const topSectors = [...params.sectors].sort(
+    (a, b) => Math.abs(b.weightedChange24hPct) - Math.abs(a.weightedChange24hPct)
+  );
+  let leaderAdded = 0;
+  for (const sec of topSectors) {
+    if (leaderAdded >= 15 || picked.length >= maxTotal) break;
+    if (sec.leaderSymbol && !seen.has(sec.leaderSymbol)) {
+      pushSym(sec.leaderSymbol);
+      leaderAdded++;
+    }
+  }
+
+  // Nguồn 4: Top 10 mã tách đàn theo |RS vs BTC| >= 1.5% và độ biến động khỏe
+  const rsBreakouts = params.cleanAssets
+    .filter((a) => !seen.has(a.symbol) && Math.abs(a.rsVsBtc24h) >= 1.5)
+    .sort(
+      (a, b) =>
+        Math.abs(b.rsVsBtc24h) * 0.7 + b.volatility24hPct * 0.3 - (Math.abs(a.rsVsBtc24h) * 0.7 + a.volatility24hPct * 0.3)
+    );
+  let rsAdded = 0;
+  for (const asset of rsBreakouts) {
+    if (rsAdded >= 10 || picked.length >= maxTotal) break;
+    pushSym(asset.symbol);
+    rsAdded++;
+  }
+
+  // Bù phần còn trống (nếu thị trường ít mã RS) từ danh sách thanh khoản kế tiếp
+  for (const asset of params.cleanAssets) {
+    if (picked.length >= maxTotal) break;
+    pushSym(asset.symbol);
+  }
+
+  return picked;
+}
 
 export interface TierSyncState {
   lastSyncAt: number | null;
@@ -453,23 +530,48 @@ export class FunnelScheduler {
     }
 
     const cleanAssets = this.lastFilterResult?.cleanAssets ?? [];
-    const cleanSymbols = cleanAssets.map((a) => a.symbol);
-    if (cleanSymbols.length === 0) {
+    const sectors = this.lastFilterResult?.sectors ?? [];
+    if (cleanAssets.length === 0) {
       return this.getSnapshot();
     }
 
-    // Tập mục tiêu cho 3 tầng: Top 40 mã + toàn bộ mã đang có lệnh mở (không bao giờ bị rơi mất khi tụt hạng)
+    // Tập mục tiêu thông minh 4 nguồn (OpenOrders + Top25 Vol + Top15 Sector Leaders + Top10 RS Breakout)
     const openOrderSymbols = this.db
       .getOrders(50)
       .filter((o) => o.status === "ACTIVE" || o.status === "PENDING")
       .map((o) => o.symbol);
-    const target1D = Array.from(new Set([...openOrderSymbols, ...cleanSymbols.slice(0, 40)]));
-    const target1H = Array.from(new Set([...openOrderSymbols, ...cleanSymbols.slice(0, 40)]));
-    const goldenExtra = (this.lastForecastSnapshot?.items ?? [])
+    const smartCandidates = selectSmartCandidates({
+      cleanAssets,
+      sectors,
+      openOrderSymbols,
+      maxTotal: 50,
+    });
+    const smartSymbols = smartCandidates.map((a) => a.symbol);
+    const target1D = Array.from(new Set([...openOrderSymbols, ...smartSymbols]));
+    const target1H = Array.from(new Set([...openOrderSymbols, ...smartSymbols]));
+
+    // Dynamic 5M Promotion: ưu tiên mã đang mở lệnh, mã Kèo Vàng/Chờ hồi, mã 1D+1H đồng pha và Sector Leaders
+    const prevItems = this.lastForecastSnapshot?.items ?? [];
+    const goldenExtra = prevItems
       .filter((it) => it.triggerState === "GOLDEN_TRIGGER" || it.triggerState === "WAITING_PULLBACK")
       .map((it) => it.symbol);
+    const aligned1d1hExtra = prevItems
+      .filter((it) => it.tf1d.bias !== "NEUTRAL" && it.tf1d.bias === it.tf1h.bias)
+      .map((it) => it.symbol);
+    const sectorLeaderSyms = sectors
+      .slice()
+      .sort((a, b) => Math.abs(b.weightedChange24hPct) - Math.abs(a.weightedChange24hPct))
+      .slice(0, 15)
+      .map((s) => s.leaderSymbol)
+      .filter(Boolean);
     const target5M = Array.from(
-      new Set([...openOrderSymbols, ...cleanSymbols.slice(0, 20), ...goldenExtra])
+      new Set([
+        ...openOrderSymbols,
+        ...goldenExtra,
+        ...aligned1d1hExtra,
+        ...sectorLeaderSyms,
+        ...smartSymbols.slice(0, 20),
+      ])
     ).slice(0, 35);
 
     // 5. Đồng bộ theo lịch + TẢI SÂU 1500 NẾN LẦN ĐẦU & NỐI ĐUÔI 15 NẾN CÁC CHU KỲ SAU
@@ -503,11 +605,11 @@ export class FunnelScheduler {
       await this.syncTier("5m", target5M, 1000, this.tierState.tf5m);
     }
 
-    // 6. Kéo Open Interest (USD) cho Top 40 mã mỗi 5 phút
+    // 6. Kéo Open Interest (USD) cho tối đa 50 ứng viên thông minh mỗi 5 phút
     if (cycleNumber === 1 || now - this.lastOiSyncAt >= 5 * 60_000) {
       this.lastOiSyncAt = now;
       await Promise.all(
-        cleanAssets.slice(0, 40).map((asset) =>
+        smartCandidates.slice(0, 50).map((asset) =>
           this.klineConcurrency(async () => {
             try {
               const contracts = await this.fapi.fetchOpenInterestContracts(asset.symbol);
@@ -552,15 +654,14 @@ export class FunnelScheduler {
         }
       }
       const evalAssets =
-        extraAssets.length > 0
-          ? [...extraAssets, ...this.lastFilterResult.cleanAssets]
-          : this.lastFilterResult.cleanAssets;
+        extraAssets.length > 0 ? [...extraAssets, ...smartCandidates] : smartCandidates;
 
       const forecast = this.forecastEngine.evaluateAll({
         cleanAssets: evalAssets,
         ringBuffers: this.ringBuffers,
         config,
         prioritySymbols: new Set(openOrderSymbols),
+        sectors,
       });
       this.lastForecastSnapshot = forecast;
 

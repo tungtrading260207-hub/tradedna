@@ -6,7 +6,7 @@ import type { Kline } from "../../src/core/marketEngine";
 import { getLiquidation } from "../../src/core/orderRisk";
 import { computeBasis26Series } from "../../src/core/wave-structure";
 import type { CandleRingBuffer, RingBufferCandle } from "../core/ringBuffer";
-import type { CleanAssetItem } from "../market/junkFilter";
+import type { CleanAssetItem, SectorSummary } from "../market/junkFilter";
 import type { RiskAndEngineConfig } from "../storage/sqlite";
 
 export type DirectionBias = "LONG" | "SHORT" | "NEUTRAL";
@@ -173,16 +173,21 @@ export class MultiTimeframeForecastEngine {
     ringBuffers: Map<string, CandleRingBuffer>;
     config: RiskAndEngineConfig;
     prioritySymbols?: Set<string>;
+    sectors?: SectorSummary[];
   }): ForecastSnapshot {
     const now = Date.now();
     const results: ForecastRankingItem[] = [];
     const priority = params.prioritySymbols ?? new Set<string>();
+    const sectorMap = new Map<string, SectorSummary>();
+    for (const s of params.sectors ?? []) {
+      sectorMap.set(s.sector, s);
+    }
 
-    // Luôn bao gồm Top 40 mã thanh khoản + TOÀN BỘ mã đang giữ lệnh (kể cả khi tụt khỏi Top 40)
-    const top40 = params.cleanAssets.slice(0, 40);
-    const topSet = new Set(top40.map((a) => a.symbol));
+    // Luôn bao gồm tối đa 50 ứng viên thông minh (Top Vol + Sector Leaders + RS Breakout) + TOÀN BỘ mã đang giữ lệnh
+    const smartPool = params.cleanAssets.slice(0, 50);
+    const topSet = new Set(smartPool.map((a) => a.symbol));
     const priorityAssets = params.cleanAssets.filter((a) => priority.has(a.symbol) && !topSet.has(a.symbol));
-    const targetAssets = [...priorityAssets, ...top40];
+    const targetAssets = [...priorityAssets, ...smartPool];
 
     for (const asset of targetAssets) {
       const rb1d = params.ringBuffers.get(`${asset.symbol}:1d`);
@@ -209,6 +214,7 @@ export class MultiTimeframeForecastEngine {
         ana1h,
         ana5m,
         config: params.config,
+        sectorInfo: sectorMap.get(asset.sector),
         now,
       });
       results.push(item);
@@ -430,9 +436,10 @@ export class MultiTimeframeForecastEngine {
     ana1h: CachedTfAnalysis;
     ana5m: CachedTfAnalysis | null;
     config: RiskAndEngineConfig;
+    sectorInfo?: SectorSummary;
     now: number;
   }): ForecastRankingItem {
-    const { asset, ana1d, ana1h, ana5m, config, now } = params;
+    const { asset, ana1d, ana1h, ana5m, config, sectorInfo, now } = params;
     const curPrice = asset.lastPrice;
     const direction: DirectionBias = ana1h.summary.bias;
     const isLong = direction !== "SHORT";
@@ -549,6 +556,26 @@ export class MultiTimeframeForecastEngine {
       if (ana1h.isTripleWaveAligned) score += 4;
     }
 
+    // Hội tụ Sức mạnh Ngành & Leader kéo ngành (Sector Confluence Bonus)
+    let sectorTag = "";
+    if (direction !== "NEUTRAL" && sectorInfo) {
+      const secTrend = sectorInfo.weightedChange24hPct;
+      const isSectorAligned = (isLong && secTrend >= 1.5) || (!isLong && secTrend <= -1.5);
+      const isSectorOpposite = (isLong && secTrend <= -3.0) || (!isLong && secTrend >= 3.0);
+      const isSectorLeader = sectorInfo.leaderSymbol === asset.symbol;
+      if (isSectorAligned) {
+        score += 4;
+        if (isSectorLeader) {
+          score += 4;
+          sectorTag = " [Leader Ngành]";
+        } else {
+          sectorTag = " [Thuận sóng Ngành]";
+        }
+      } else if (isSectorOpposite) {
+        score -= 5;
+      }
+    }
+
     const finalScore = Math.max(0, Math.min(100, Math.round(score)));
     const tier: SignalTier =
       finalScore >= 80 ? "S-TIER" : finalScore >= 68 ? "A-TIER" : finalScore >= 52 ? "WATCH" : "AVOID";
@@ -608,7 +635,7 @@ export class MultiTimeframeForecastEngine {
     } else if (entryDriftPct <= config.maxEntryDriftPct) {
       if (is5mAligned) {
         triggerState = "GOLDEN_TRIGGER";
-        triggerReason = `Đồng pha ${direction} 1D + 1H + 5M + SmartFlow tại vùng Entry 5M tối ưu`;
+        triggerReason = `Đồng pha ${direction} 1D + 1H + 5M + SmartFlow tại vùng Entry 5M tối ưu${sectorTag}`;
       } else {
         triggerState = "WAITING_PULLBACK";
         triggerReason = `1D/1H thuận ${direction} nhưng 5M đang ${ana5m.summary.bias}`;
