@@ -82,7 +82,36 @@ export interface ChronoAnalysisOptions {
   isCrypto?: boolean;
   timeframe?: string; // Khung thời gian thực tế ("1d", "4h", "1h", "5m")
   htfBars?: Kline[]; // Nến khung lớn hơn (1H cho 5M, 1D cho 1H) để lọc đồng pha vĩ mô (0% lookahead)
+  cacheKey?: string; // Khóa cache lũy tiến theo (symbol:interval) để tái sử dụng vector nến đã đóng
   fastAuditMode?: boolean; // Cờ tối ưu hóa siêu tốc dành cho kiểm định cuốn chiếu (Walk-Forward)
+}
+
+interface CachedBarVector {
+  atr: number;
+  vector: number[];
+  meta: Record<string, any>;
+}
+
+const INCREMENTAL_VECTOR_CACHE = new Map<string, Map<number, CachedBarVector>>();
+const MAX_CACHE_KEYS = 240;
+const MAX_CACHED_BARS_PER_KEY = 3000;
+
+function getOrCreateVectorCache(cacheKey?: string): Map<number, CachedBarVector> | null {
+  if (!cacheKey) return null;
+  let barMap = INCREMENTAL_VECTOR_CACHE.get(cacheKey);
+  if (!barMap) {
+    if (INCREMENTAL_VECTOR_CACHE.size >= MAX_CACHE_KEYS) {
+      const oldestKey = INCREMENTAL_VECTOR_CACHE.keys().next().value;
+      if (oldestKey !== undefined) INCREMENTAL_VECTOR_CACHE.delete(oldestKey);
+    }
+    barMap = new Map();
+    INCREMENTAL_VECTOR_CACHE.set(cacheKey, barMap);
+  } else {
+    // LRU touch
+    INCREMENTAL_VECTOR_CACHE.delete(cacheKey);
+    INCREMENTAL_VECTOR_CACHE.set(cacheKey, barMap);
+  }
+  return barMap;
 }
 
 /**
@@ -1299,9 +1328,9 @@ export function runQuantumKineticFractal30(
   const curHtfRegime = getHtfRegimeAt(curBar.openTime);
 
   const curAtrPct = atrNow / (curPrice || 1);
-  const hasStrongIntraTrend = Math.abs(curIntraTrend) >= 0.8;
+  const vecCache = getOrCreateVectorCache(options.cacheKey);
 
-  // Tiền tính toán mảng vector có lọc O(1) theo Volatility Regime & Intra-Timeframe Trend (tránh tính vector thừa)
+  // Tiền tính toán mảng vector có lọc O(1) theo Volatility Regime + tái sử dụng Incremental Cache theo openTime
   const precomputedVectors: Array<{ vector: number[]; meta: Record<string, any> } | undefined> = new Array(n);
   for (let i = searchStartIdx; i <= searchEndIdx; i++) {
     const histLocalAtr = atrArray[i] || atrNow;
@@ -1310,7 +1339,32 @@ export function runQuantumKineticFractal30(
     if (atrPctRatio < 0.4 || atrPctRatio > 2.5) continue;
     // Với khung Ngày (1D): khi xu hướng vĩ mô EMA20/EMA50 rõ rệt (|spread| >= 1.5%), không lấy mẫu ngược pha
     if (isDailyTf && Math.abs(curIntraTrend) >= 1.5 && curIntraTrend * intraTrendArray[i] < 0) continue;
-    precomputedVectors[i] = extractMicrostructureVector(analysisBars, i, histLocalAtr);
+
+    const barOpenTime = analysisBars[i].openTime;
+    if (vecCache) {
+      const hit = vecCache.get(barOpenTime);
+      if (hit && Math.abs(hit.atr - histLocalAtr) <= hit.atr * 0.001) {
+        precomputedVectors[i] = { vector: hit.vector, meta: hit.meta };
+        continue;
+      }
+    }
+
+    const computed = extractMicrostructureVector(analysisBars, i, histLocalAtr);
+    precomputedVectors[i] = computed;
+    if (vecCache) {
+      vecCache.set(barOpenTime, { atr: histLocalAtr, vector: computed.vector, meta: computed.meta });
+    }
+  }
+
+  // Giới hạn kích thước bộ nhớ đệm mỗi mã (chống phình RAM 24/7)
+  if (vecCache && vecCache.size > MAX_CACHED_BARS_PER_KEY) {
+    const excess = vecCache.size - MAX_CACHED_BARS_PER_KEY;
+    let removed = 0;
+    for (const k of vecCache.keys()) {
+      vecCache.delete(k);
+      removed++;
+      if (removed >= excess) break;
+    }
   }
 
   for (let i = searchStartIdx; i <= searchEndIdx; i++) {
@@ -1431,7 +1485,9 @@ export function runQuantumKineticFractal30(
   }
 
   const topSim = filteredMatches.length > 0 ? filteredMatches[0].similarity : 0;
-  let isLowConfidence = filteredMatches.length < 3 || topSim < 0.68 || consensusRatio < 0.58;
+  const minMatchesReq = isFastAudit ? 3 : 4;
+  const minTopSimReq = isFastAudit ? 0.68 : 0.72;
+  let isLowConfidence = filteredMatches.length < minMatchesReq || topSim < minTopSimReq || consensusRatio < 0.58;
   const confidenceScore = Math.round(topSim * 100);
 
   let safetyReason: string | undefined = undefined;

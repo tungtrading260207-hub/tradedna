@@ -86,13 +86,21 @@ function calcAtr(bars: RingBufferCandle[], period = 14): number {
   return sum / period;
 }
 
+interface StrictnessConfig {
+  label: string;
+  minMatches: number;
+  minTopSim: number;
+  minProb: number;
+}
+
 function computeForecast(
   bars: RingBufferCandle[],
   retThresholdPct: number,
   lookbackHistory: number,
   withMicroFeatures = false,
   timeframe: "1d" | "1h" | "5m" = "1h",
-  htfBars?: RingBufferCandle[]
+  htfBars?: RingBufferCandle[],
+  strict?: StrictnessConfig
 ) {
   const sliced = bars.length > lookbackHistory ? bars.slice(-lookbackHistory) : bars;
   const klines = toKlines(sliced);
@@ -115,8 +123,10 @@ function computeForecast(
   const trueProb =
     totalMatches > 0 ? Math.round((Math.max(bullCount, bearCount) / totalMatches) * 1000) / 10 : 0;
 
+  const minM = strict?.minMatches ?? 4;
+  const minS = strict?.minTopSim ?? 0.72;
   let rawBias: "LONG" | "SHORT" | "NEUTRAL" = "NEUTRAL";
-  if (!res.isLowConfidence && totalMatches >= 4 && topSim >= 0.72) {
+  if (!res.isLowConfidence && totalMatches >= minM && topSim >= minS) {
     if (expectedRet >= retThresholdPct && bullCount > bearCount) rawBias = "LONG";
     else if (expectedRet <= -retThresholdPct && bearCount > bullCount) rawBias = "SHORT";
   }
@@ -263,7 +273,8 @@ function buildStopHuntZones1h(bars1h: RingBufferCandle[], atr1h: number): {
 function runSimulation(
   assets: CachedAssetFile[],
   btcAsset: CachedAssetFile | undefined,
-  mode: "BASE" | "TIERED_3_CHANNELS" | "FULL_5_CHANNELS"
+  mode: "BASE" | "TIERED_3_CHANNELS" | "FULL_5_CHANNELS",
+  strict?: StrictnessConfig
 ) {
   const maxTime = Math.min(...assets.map((a) => a.h1[a.h1.length - 1]!.closeTime));
   const startTime = maxTime - 14 * 24 * 60 * 60 * 1000;
@@ -461,8 +472,9 @@ function runSimulation(
         cache1d.set(sym, ana1d);
       }
 
-      const f1h = computeForecast(slice1h, 1.2, 240, mode === "FULL_5_CHANNELS", "1h", slice1d);
-      if (f1h.isLowConfidence || f1h.rawBias === "NEUTRAL" || f1h.trueProb < 60) continue;
+      const f1h = computeForecast(slice1h, 1.2, 240, mode === "FULL_5_CHANNELS", "1h", slice1d, strict);
+      const minProbGate = strict?.minProb ?? 60;
+      if (f1h.isLowConfidence || f1h.rawBias === "NEUTRAL" || f1h.trueProb < minProbGate) continue;
 
       const isLong = f1h.rawBias === "LONG";
       const atr1h = f1h.atrNow || curPrice * 0.015;
@@ -698,20 +710,20 @@ function main() {
   const btcAsset = assets.find((a) => a.symbol === "BTCUSDT");
   console.log(`Đang chạy Backtest Phễu Sóng Thật (43 mã -> Top 12 có sóng/giờ, 14 ngày, có Breakeven)...`);
 
-  const base = runSimulation(assets, btcAsset, "BASE");
-  const tiered = runSimulation(assets, btcAsset, "TIERED_3_CHANNELS");
-  const full5 = runSimulation(assets, btcAsset, "FULL_5_CHANNELS");
+  const s1: StrictnessConfig = { label: "Mức 1 (Thoáng: topSim>=0.68, M>=3, Prob>=58%)", minMatches: 3, minTopSim: 0.68, minProb: 58 };
+  const s2: StrictnessConfig = { label: "Mức 2 (Chuẩn:  topSim>=0.72, M>=4, Prob>=60%)", minMatches: 4, minTopSim: 0.72, minProb: 60 };
+  const s3: StrictnessConfig = { label: "Mức 3 (Gắt:    topSim>=0.75, M>=4, Prob>=62.5%)", minMatches: 4, minTopSim: 0.75, minProb: 62.5 };
 
-  console.log("\n=== KẾT QUẢ BACKTEST PHÂN TẦNG 5 KÊNH TOÀN DIỆN (14 NGÀY / 43 MÃ) ===");
-  console.log(
-    `[A] Baseline V5 + Phễu Sóng : Lệnh=${base.trades} (W:${base.wins}/L:${base.losses}, Win=${base.winrate.toFixed(1)}%) | Net=${base.netPct >= 0 ? "+" : ""}${base.netPct.toFixed(2)}% ($${base.finalEquity.toFixed(2)}) | PF=${base.profitFactor.toFixed(2)} | MaxDD=${base.maxDrawdownPct.toFixed(2)}%`
-  );
-  console.log(
-    `[E] Phân tầng 3 Kênh        : Lệnh=${tiered.trades} (W:${tiered.wins}/L:${tiered.losses}, Win=${tiered.winrate.toFixed(1)}%) | Net=${tiered.netPct >= 0 ? "+" : ""}${tiered.netPct.toFixed(2)}% ($${tiered.finalEquity.toFixed(2)}) | PF=${tiered.profitFactor.toFixed(2)} | MaxDD=${tiered.maxDrawdownPct.toFixed(2)}%`
-  );
-  console.log(
-    `[F] Toàn diện 5 Kênh        : Lệnh=${full5.trades} (W:${full5.wins}/L:${full5.losses}, Win=${full5.winrate.toFixed(1)}%) | Net=${full5.netPct >= 0 ? "+" : ""}${full5.netPct.toFixed(2)}% ($${full5.finalEquity.toFixed(2)}) | PF=${full5.profitFactor.toFixed(2)} | MaxDD=${full5.maxDrawdownPct.toFixed(2)}% (DờiSL=${full5.slAdjustedCount}, Sweep=${full5.sweepBonusCount})`
-  );
+  const f1 = runSimulation(assets, btcAsset, "FULL_5_CHANNELS", s1);
+  const f2 = runSimulation(assets, btcAsset, "FULL_5_CHANNELS", s2);
+  const f3 = runSimulation(assets, btcAsset, "FULL_5_CHANNELS", s3);
+
+  console.log("\n=== ĐỐI CHỨNG 3 MỨC ĐỘ KHẮT KHE (TOÀN DIỆN 5 KÊNH — 14 NGÀY / 43 MÃ) ===");
+  for (const [cfg, res] of [[s1, f1], [s2, f2], [s3, f3]] as const) {
+    console.log(
+      `${cfg.label} : Lệnh=${res.trades} (W:${res.wins}/L:${res.losses}, Win=${res.winrate.toFixed(1)}%) | Net=${res.netPct >= 0 ? "+" : ""}${res.netPct.toFixed(2)}% ($${res.finalEquity.toFixed(2)}) | PF=${res.profitFactor.toFixed(2)} | MaxDD=${res.maxDrawdownPct.toFixed(2)}%`
+    );
+  }
 }
 
 main();

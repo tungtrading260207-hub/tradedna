@@ -518,6 +518,7 @@ export class MultiTimeframeForecastEngine {
       isCrypto: true,
       timeframe: interval,
       htfBars,
+      cacheKey,
       lookbackHistory: bars.length,
     });
 

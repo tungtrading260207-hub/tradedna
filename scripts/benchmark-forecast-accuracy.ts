@@ -103,6 +103,7 @@ function initStats(): HorizonStats {
 }
 
 function evaluateSplit(
+  symbol: string,
   bars: Kline[],
   htfAllBars: Kline[] | undefined,
   timeframe: "1d" | "1h" | "5m",
@@ -136,6 +137,7 @@ function evaluateSplit(
       isCrypto: true,
       timeframe,
       htfBars: htfSlice,
+      cacheKey: `${symbol}:${timeframe}`,
       lookbackHistory: historySlice.length,
     });
     const elapsed = performance.now() - t0;
@@ -244,13 +246,13 @@ async function main() {
     const h1K = raw.h1 ? toKlines(raw.h1) : undefined;
     const m5K = raw.m5 ? toKlines(raw.m5) : undefined;
     if (d1K && d1K.length > 280) {
-      evaluateSplit(d1K, undefined, "1d", 10, 220, 1.5, stats1d);
+      evaluateSplit(file, d1K, undefined, "1d", 10, 220, 1.5, stats1d);
     }
     if (h1K && h1K.length > 2100) {
-      evaluateSplit(h1K, d1K, "1h", 35, 2000, 1.0, stats1h);
+      evaluateSplit(file, h1K, d1K, "1h", 35, 2000, 1.0, stats1h);
     }
     if (m5K && m5K.length > 1000) {
-      evaluateSplit(m5K, h1K, "5m", 40, 800, 0.4, stats5m);
+      evaluateSplit(file, m5K, h1K, "5m", 40, 800, 0.4, stats5m);
     }
   }
 
