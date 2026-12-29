@@ -171,5 +171,13 @@ describe("MrTung Brain Chat Local", () => {
     const usbRes = askMrTungBrain("Tại sao cắm USB sang máy khác lại bắt nhập lại API Key?", sampleCtx);
     expect(usbRes.intent).toBe("TROUBLESHOOTING_MATRIX_GUIDE");
     expect(usbRes.text).toContain("DPAPI");
+
+    const liqShieldRes = askMrTungBrain("Liq Shield là gì?", sampleCtx);
+    expect(liqShieldRes.intent).toBe("GLOSSARY_GUIDE");
+    expect(liqShieldRes.text).toContain("Pivot 1H");
+
+    const fiveChanRes = askMrTungBrain("5 kênh Kèo Vàng là gì?", sampleCtx);
+    expect(fiveChanRes.intent).toBe("GLOSSARY_GUIDE");
+    expect(fiveChanRes.text).toContain("Whale Trap");
   });
 });

@@ -1,6 +1,7 @@
 import { runQuantumKineticFractal30 } from "../../src/core/chronoFractalEngine";
 import type { Kline } from "../../src/core/marketEngine";
 import { getLiquidation } from "../../src/core/orderRisk";
+import { computeStopHuntZones1h, type StopHuntZone } from "./multiTimeframeEngine";
 import {
   computeCVDHistorical,
   computePredictiveRadar,
@@ -390,28 +391,69 @@ export function analyzeSingleAsset(params: {
 
   const atr = chrono?.atrNow || curPrice * 0.015;
   const side: "LONG" | "SHORT" = chiefDir === "SHORT" ? "SHORT" : "LONG";
-  const slDist = Math.max(curPrice * 0.015, atr * 1.8);
-  const stopLoss = roundP(side === "LONG" ? curPrice - slDist : curPrice + slDist, curPrice);
+  const isLong = side === "LONG";
+  let slDist = Math.max(curPrice * 0.015, atr * 1.8);
+  let stopLossRaw = isLong ? curPrice - slDist : curPrice + slDist;
+
+  // Đồng bộ lớp bảo vệ Liq Shield (né vùng quét râu Pivot ±0.5%–1.5%)
+  const stopHunt = computeStopHuntZones1h(displayKl, atr);
+  let liqShieldNote = "";
+  if (chiefDir !== "NEUTRAL" && stopHunt.activeZones.length > 0 && curPrice > 0) {
+    const riskWalls = stopHunt.activeZones.filter((z) =>
+      isLong ? z.direction === "LONG" && z.priceTop <= curPrice : z.direction === "SHORT" && z.priceBottom >= curPrice
+    );
+    let nearestWall: StopHuntZone | null = null;
+    let minWallDist = Infinity;
+    for (const w of riskWalls) {
+      const edge = isLong ? w.priceBottom : w.priceTop;
+      const dist = Math.abs(stopLossRaw - edge) / curPrice;
+      if (dist < minWallDist) {
+        minWallDist = dist;
+        nearestWall = w;
+      }
+    }
+    if (nearestWall) {
+      const outerEdge = isLong ? nearestWall.priceBottom : nearestWall.priceTop;
+      const slInsideOrBefore = isLong ? stopLossRaw >= outerEdge : stopLossRaw <= outerEdge;
+      const safeMarginPct = Math.abs(stopLossRaw - outerEdge) / curPrice;
+      if (slInsideOrBefore || safeMarginPct < 0.005) {
+        const nudgedSl = isLong ? outerEdge * 0.9975 : outerEdge * 1.0025;
+        const newDist = Math.abs(curPrice - nudgedSl);
+        if (newDist / curPrice <= 0.055) {
+          stopLossRaw = nudgedSl;
+          slDist = newDist;
+          liqShieldNote = " | Liq Shield: Đã nới SL né tường quét râu.";
+        }
+      }
+    }
+  }
+
+  const stopLoss = roundP(stopLossRaw, curPrice);
   const tp3Raw =
     dom && dom.bars.length > 0
-      ? side === "LONG"
+      ? isLong
         ? Math.max(...dom.bars.map((b) => Math.max(b.open, b.close)))
         : Math.min(...dom.bars.map((b) => Math.min(b.open, b.close)))
-      : side === "LONG"
+      : isLong
       ? curPrice + slDist * 2.2
       : curPrice - slDist * 2.2;
   const takeProfit3 = roundP(
-    side === "LONG" ? Math.max(curPrice + slDist * 1.5, tp3Raw) : Math.min(curPrice - slDist * 1.5, tp3Raw),
+    isLong ? Math.max(curPrice + slDist * 1.5, tp3Raw) : Math.min(curPrice - slDist * 1.5, tp3Raw),
     curPrice
   );
-  const takeProfit1 = roundP(side === "LONG" ? curPrice + (takeProfit3 - curPrice) * 0.382 : curPrice - (curPrice - takeProfit3) * 0.382, curPrice);
+  const takeProfit1 = roundP(isLong ? curPrice + (takeProfit3 - curPrice) * 0.382 : curPrice - (curPrice - takeProfit3) * 0.382, curPrice);
   const rr = slDist > 0 ? Math.round((Math.abs(takeProfit3 - curPrice) / slDist) * 100) / 100 : 1.5;
 
+  // Đồng bộ công thức đòn bẩy bám sát Entry -> SL (đệm 2.0%, MMR bảo thủ 1.5%) giống ExecutionEngine
   const slDistPct = (slDist / curPrice) * 100;
-  let safeLeverage = Math.max(1, Math.min(20, Math.floor(100 / (slDistPct + 0.6))));
+  let safeLeverage = Math.max(1, Math.min(20, Math.floor(100 / Math.max(1, slDistPct + 2.0))));
   while (safeLeverage > 1) {
-    const liq = getLiquidation(curPrice, safeLeverage, side);
-    if (side === "LONG" ? liq < stopLoss * 0.995 : liq > stopLoss * 1.005) break;
+    const mmrConservative = 0.015;
+    const liq = isLong
+      ? curPrice * (1 - 1 / safeLeverage + mmrConservative)
+      : curPrice * (1 + 1 / safeLeverage - mmrConservative);
+    const minSafeDist = Math.abs(stopLoss) * 0.005;
+    if (isLong ? liq <= stopLoss - minSafeDist : liq >= stopLoss + minSafeDist) break;
     safeLeverage--;
   }
 
@@ -490,13 +532,13 @@ export function analyzeSingleAsset(params: {
         d1Bias,
         h1Bias,
         m5Bias,
-        alignmentNote: alignNote,
+        alignmentNote: alignNote + liqShieldNote,
       },
       headline:
         chiefDir === "NEUTRAL"
           ? `Tín hiệu ${params.symbol} (${params.interval.toUpperCase()}) chưa hội tụ (${bullishVotes} Tăng / ${bearishVotes} Giảm) — Khuyến nghị đứng ngoài quan sát.`
           : `Hội tụ ${chiefDir}: ${chiefDir === "LONG" ? bullishVotes : bearishVotes}/4 chỉ báo khung ${params.interval.toUpperCase()} đồng thuận.`,
-      summary: alignNote,
+      summary: alignNote + liqShieldNote,
       suggestedPlan: {
         side,
         entryPrice: roundP(curPrice, curPrice),

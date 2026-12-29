@@ -228,11 +228,25 @@ const GLOSSARY_ENTRIES: GlossaryEntry[] = [
     usage: "Hệ thống mặc định chỉ lọc các kèo có R:R >= 1:1.5.",
   },
   {
-    keys: ["liq", "liquidation", "thanh ly"],
-    term: "Liq (Liquidation Price — Giá Thanh lý)",
+    keys: ["liq", "liquidation", "thanh ly", "liq shield", "ne liq", "sl sat"],
+    term: "Liq (Giá Thanh lý) & Lá chắn Liq Shield (+ Né Liq)",
     category: "Quản trị Rủi ro & Lệnh",
-    meaning: "Mức giá mà nếu thị trường chạm tới, sàn Binance sẽ tự động đóng cưỡng bức và mất toàn bộ tiền ký quỹ lệnh đó.",
-    usage: "Hệ thống luôn tính đòn bẩy sao cho SL nằm an toàn trước mốc Liq tối thiểu 1.5% để không bao giờ bị cháy lệnh.",
+    meaning: "Liq là mức giá sàn Binance đóng cưỡng bức và mất hết ký quỹ lệnh Isolated. Liq Shield là lá chắn tự động dò vùng quét râu Pivot 1H (±0.5%–1.5%) để nới SL ra sau mép tường thanh khoản (+0.25%), tránh bị quét Stop Hunt.",
+    usage: "Hệ thống căn đòn bẩy theo công thức bám sát Entry → SL (đệm 2.0% dự phòng MMR thực tế ~1.5% + phí) để Liq luôn nằm ngay ngoài SL mà không phình ký quỹ. Nếu sàn báo Liq sát SL, bảng Lệnh sẽ gắn badge đỏ SL SÁT/NGOÀI LIQ.",
+  },
+  {
+    keys: ["5 kenh", "kenh", "whale trap", "sweep", "sweep liq", "rs breakout", "sector poc"],
+    term: "Kiến trúc Phân tầng 5 Kênh Kèo Vàng",
+    category: "Chỉ báo & Dự phóng",
+    meaning: "Thay vì ép mọi kèo phải trùng chéo cứng tại 1 điểm, hệ thống phân thành 5 kênh độc lập: (1) Whale Trap (bẫy cá mập/phân kỳ CVD), (2) Sweep Liq (vừa quét râu Pivot 1H + CVD đồng thuận), (3) RS Breakout (tách đàn R-Vol >= 1.25x), (4) Sector POC (ngành dẫn sóng hồi sát POC), (5) Trend (đồng pha 1D + 1H).",
+    usage: "Mỗi Kèo Vàng đều hiển thị rõ tên kênh kích hoạt ngay ở cột Trạng thái Thời điểm Vàng để anh biết chính xác bản chất dòng tiền của kèo đó.",
+  },
+  {
+    keys: ["pheu", "60 ma", "5 nguon", "r-vol", "r vol", "open risk", "rui ro treo"],
+    term: "Phễu 5 nguồn 60 mã & Rủi ro đang treo (Open Risk)",
+    category: "Chỉ báo & Dự phóng",
+    meaning: "Phễu chọn Top 60 mã sạch từ 5 nguồn (Đang giữ lệnh + Top Volume + Leader Ngành + RS tách đàn + Funding Extreme/Trades Intensity), đồng thời đôn Top 10 mã xung lực CVD/Tachyon 1H lên luồng 5M. Open Risk là tổng % vốn có thể mất nếu các lệnh chưa dời BE đồng loạt chạm SL.",
+    usage: "Giúp tập trung đúng dòng tiền nóng (loại bỏ vùng sideway) và kiểm soát tức thì tổng rủi ro thực tế đang treo trên bảng Lệnh & Quản trị Rủi ro.",
   },
   {
     keys: ["margin", "ky quy", "notional", "quy mo", "leverage", "don bay"],
@@ -987,8 +1001,8 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
         ],
         text:
           `⚖️ **Giải đáp Tình huống — Đòn bẩy, Khóa trần vốn & PnL lúc mới mở:**\n${diag}\n\n` +
-          "1. **Tại sao Kèo Vàng giới hạn tối đa 20x còn Phân tích Mã đơn lên tới 125x–150x?**\n" +
-          "   • Full-Auto khóa trần **20x** để đảm bảo SL luôn nằm xa giá thanh lý (`Liq`), chống quét râu bất ngờ. Còn bên **Phân tích Mã đơn** là lệnh thủ công nên mở theo đúng trần sàn thật (`leverageBracket`, VD BTC tới 125x/150x).\n\n" +
+          "1. **Tại sao Kèo Vàng giới hạn tối đa 20x và hay tự điều chỉnh đòn bẩy (VD 18x thay vì 20x)?**\n" +
+          "   • Hệ thống căn đòn bẩy **bám sát khoảng cách Entry → SL (đệm 2.0%)**: `safeMaxLev = floor(100 / (SL% + 2.0))`. Với kèo SL `<= 3.0%` vẫn giữ nguyên `20x` tối ưu vốn; nếu SL rộng hơn (VD `3.3%`), hệ thống tự hạ sát về `18x` để `Liq` nằm ngay ngoài `SL` mà không làm phình ký quỹ thừa. Bên **Phân tích Mã đơn** hỗ trợ lệnh thủ công theo trần sàn (`leverageBracket`), và cũng đồng bộ chốt chặn an toàn theo SL nếu có gắn SL.\n\n" +
           "2. **Tại sao có cảnh báo 'Tổng ví thấp hơn mốc khóa trần'?**\n" +
           "   • Khi vốn thực đang thấp hơn `Trần vốn tính Risk` (VD trần $5,000 nhưng ví còn $4,850), hệ thống **tự động hạ Risk theo số dư thực ($4,850)** để tránh đánh quá sức chịu đựng của tài khoản.\n\n" +
           "3. **Tại sao PnL trên App có thể lệch nhẹ với web Binance?**\n" +
@@ -1008,8 +1022,8 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
         ],
         text:
           `💻 **Giải đáp Tình huống — USB, Két sắt DPAPI, TradingView & Binance Demo:**\n${diag}\n\n` +
-          "1. **Cắm USB sang máy tính khác phải nhập lại API Key:**\n" +
-          "   • Đây là **tính năng bảo mật phần cứng (Windows DPAPI)**: API Key được mã hóa theo chữ ký phần cứng của từng máy PC, nên nếu kẻ gian lấy trộm USB cắm sang máy lạ cũng không thể giải mã lấy Key của anh.\n\n" +
+          "1. **Bản USB (`TradeDNA.exe` & thư mục ẩn `.tradedna`) khi cắm sang máy tính khác:**\n" +
+          "   • Mở USB chỉ hiện duy nhất `TradeDNA.exe` có logo (đã bật `Read-only` + khóa xóa NTFS), toàn bộ App V8 Bytecode và dữ liệu `TradeDNA-Data` nằm gọn trong thư mục ẩn cấp hệ thống `.tradedna`. Khi cắm sang máy PC khác, anh chỉ cần nhấp `TradeDNA.exe` là chạy ngay; riêng **API Key** cần nhập lại 1 lần ở máy mới vì được mã hóa phần cứng DPAPI theo từng máy để chống trộm key.\n\n" +
           "2. **Web `demo.binance.com` báo `networkMenu went wrong`:**\n" +
           "   • Đây là lỗi cache trình duyệt của phía web Binance Demo, anh chỉ cần bấm **F5 tải lại trang** là hết.\n\n" +
           "3. **Nút `Làm mới` ở góc trên App & Nét vẽ TradingView:**\n" +

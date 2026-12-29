@@ -105,7 +105,7 @@ export interface SymbolChartsBundle {
   };
 }
 
-interface StopHuntZone {
+export interface StopHuntZone {
   direction: "LONG" | "SHORT";
   priceTop: number;
   priceBottom: number;
@@ -133,7 +133,7 @@ interface CachedTfAnalysis {
 }
 
 /** Tính bản đồ vùng quét râu Pivot 1H (50x/100x ±0.5% - ±1.5% + VolumeWeight) để né Stop Hunt */
-function computeStopHuntZones1h(
+export function computeStopHuntZones1h(
   bars: Kline[],
   atr1h: number
 ): { activeZones: StopHuntZone[]; recentSweepDirs: Set<"LONG" | "SHORT"> } {
