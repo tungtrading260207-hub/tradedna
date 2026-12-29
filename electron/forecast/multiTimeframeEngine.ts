@@ -4,6 +4,8 @@ import {
 } from "../../src/core/chronoFractalEngine";
 import type { Kline } from "../../src/core/marketEngine";
 import { getLiquidation } from "../../src/core/orderRisk";
+import { computeCVDHistorical, detectTrueCvdDivergences } from "../../src/core/superIndicatorMath";
+import { calculateTachyonAnalytics } from "../../src/core/tachyon";
 import { computeBasis26Series } from "../../src/core/wave-structure";
 import type { CandleRingBuffer, RingBufferCandle } from "../core/ringBuffer";
 import type { CleanAssetItem, SectorSummary } from "../market/junkFilter";
@@ -103,6 +105,15 @@ export interface SymbolChartsBundle {
   };
 }
 
+interface StopHuntZone {
+  direction: "LONG" | "SHORT";
+  priceTop: number;
+  priceBottom: number;
+  wallScore: number;
+  isSwept: boolean;
+  sweptAtIdx: number;
+}
+
 interface CachedTfAnalysis {
   lastBarOpenTime: number;
   computedAt: number;
@@ -113,8 +124,110 @@ interface CachedTfAnalysis {
   isTripleWaveAligned?: boolean;
   isLowConfidence?: boolean;
   smartBias?: number;
+  rVol1h?: number;
+  whaleTrapSignal?: "LONG" | "SHORT" | null;
+  liqZones?: StopHuntZone[];
+  recentSweepDirs?: Set<"LONG" | "SHORT">;
   summary: TimeframeForecastSummary;
   dominantBars: ProjectedKline[];
+}
+
+/** Tính bản đồ vùng quét râu Pivot 1H (50x/100x ±0.5% - ±1.5% + VolumeWeight) để né Stop Hunt */
+function computeStopHuntZones1h(
+  bars: Kline[],
+  atr1h: number
+): { activeZones: StopHuntZone[]; recentSweepDirs: Set<"LONG" | "SHORT"> } {
+  const windowBars = bars.slice(-120);
+  const len = windowBars.length;
+  const recentSweepDirs = new Set<"LONG" | "SHORT">();
+  if (len < 20) return { activeZones: [], recentSweepDirs };
+
+  const swingLen = 5;
+  const zones: StopHuntZone[] = [];
+  const lastClose = windowBars[len - 1]?.close ?? 1;
+  const thick = Math.min(0.01, Math.max(0.003, lastClose > 0 ? atr1h / lastClose : 0.005));
+
+  const volMa: number[] = new Array(len).fill(1);
+  let vSum = 0;
+  for (let i = 0; i < len; i++) {
+    vSum += windowBars[i]!.volume || 0;
+    if (i >= 26) {
+      vSum -= windowBars[i - 26]!.volume || 0;
+      volMa[i] = vSum / 26;
+    } else {
+      volMa[i] = vSum / (i + 1);
+    }
+    if (volMa[i]! <= 0) volMa[i] = 1;
+  }
+
+  for (let i = swingLen; i < len - swingLen; i++) {
+    let isPivotHigh = true;
+    let isPivotLow = true;
+    for (let j = i - swingLen; j <= i + swingLen; j++) {
+      if (j === i) continue;
+      if (windowBars[j]!.high > windowBars[i]!.high) isPivotHigh = false;
+      if (windowBars[j]!.low < windowBars[i]!.low) isPivotLow = false;
+    }
+    if (!isPivotHigh && !isPivotLow) continue;
+
+    const b = windowBars[i]!;
+    const spread = Math.max(b.high - b.low, b.close * 0.0001);
+    const curAtr = Math.max(atr1h || spread, b.close * 0.0001);
+    const volRatio = (b.volume || 1) / (volMa[i] || 1);
+    const spreadRatio = spread / curAtr;
+    const err = spreadRatio > 0 ? volRatio / spreadRatio : 1.0;
+
+    let volWeight = 1.0;
+    if (volRatio >= 1.75 && spreadRatio <= 0.75) volWeight = 2.5;
+    else if (err < 0.45 && spreadRatio >= 1.25) volWeight = 0.25;
+    else volWeight = Math.min(2.0, Math.max(0.4, 0.5 + 0.5 * volRatio));
+
+    const body = Math.max(Math.abs(b.close - b.open), b.close * 0.0001);
+    const topWick = b.high - Math.max(b.close, b.open);
+    const bottomWick = Math.min(b.close, b.open) - b.low;
+
+    const add = (direction: "LONG" | "SHORT", levBase: 1 | 2, center: number, wMult: number) => {
+      zones.push({
+        direction,
+        priceTop: center * (1 + thick),
+        priceBottom: center * (1 - thick),
+        wallScore: levBase * volWeight * wMult,
+        isSwept: false,
+        sweptAtIdx: -1,
+      });
+    };
+
+    const beforeCount = zones.length;
+    if (isPivotHigh) {
+      const wMult = topWick > 1.2 * body ? 1.3 : 1.0;
+      add("SHORT", 1, b.high * 1.005, wMult);
+      add("SHORT", 2, b.high * 1.015, wMult);
+    }
+    if (isPivotLow) {
+      const wMult = bottomWick > 1.2 * body ? 1.3 : 1.0;
+      add("LONG", 1, b.low * 0.995, wMult);
+      add("LONG", 2, b.low * 0.985, wMult);
+    }
+
+    for (let zIdx = beforeCount; zIdx < zones.length; zIdx++) {
+      const z = zones[zIdx]!;
+      for (let k = i + 1; k < len; k++) {
+        if (windowBars[k]!.high >= z.priceBottom && windowBars[k]!.low <= z.priceTop) {
+          z.isSwept = true;
+          z.sweptAtIdx = k;
+          if (k >= len - 4 && z.wallScore >= 1.5) {
+            recentSweepDirs.add(z.direction);
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  return {
+    activeZones: zones.filter((z) => !z.isSwept && z.wallScore >= 1.2),
+    recentSweepDirs,
+  };
 }
 
 function toKlines(bars: RingBufferCandle[]): Kline[] {
@@ -405,6 +518,37 @@ export class MultiTimeframeForecastEngine {
     const dom = analysis.scenarios.find((s) => s.id === "DOMINANT") ?? analysis.scenarios[0];
     if (!dom) return null;
 
+    let rVol1h: number | undefined;
+    let whaleTrapSignal: "LONG" | "SHORT" | null = null;
+    let liqZones: StopHuntZone[] | undefined;
+    let recentSweepDirs: Set<"LONG" | "SHORT"> | undefined;
+
+    if (interval === "1h" && bars.length >= 30) {
+      const last21 = bars.slice(-21);
+      const curQ = last21[last21.length - 1]?.quoteVolume ?? 0;
+      const ma20Q =
+        last21.slice(0, -1).reduce((s, b) => s + (b.quoteVolume || 0), 0) /
+        Math.max(1, last21.length - 1);
+      rVol1h = ma20Q > 0 ? Math.round((curQ / ma20Q) * 100) / 100 : 1;
+
+      const tachyon = calculateTachyonAnalytics(bars, "1h");
+      if (tachyon?.absorptionStatus?.type === "BEAR_TRAP") whaleTrapSignal = "LONG";
+      else if (tachyon?.absorptionStatus?.type === "BULL_TRAP") whaleTrapSignal = "SHORT";
+
+      const cvdArr = computeCVDHistorical(bars);
+      const cvdDivs = detectTrueCvdDivergences(bars, cvdArr);
+      for (let i = cvdDivs.length - 1; i >= Math.max(0, cvdDivs.length - 4); i--) {
+        const d = cvdDivs[i];
+        if (!d) continue;
+        if (d.type === "REGULAR_BULLISH" || d.type === "HIDDEN_BULLISH") whaleTrapSignal = whaleTrapSignal ?? "LONG";
+        else if (d.type === "REGULAR_BEARISH" || d.type === "HIDDEN_BEARISH") whaleTrapSignal = whaleTrapSignal ?? "SHORT";
+      }
+
+      const stopHunt = computeStopHuntZones1h(bars, analysis.atrNow || latest.close * 0.015);
+      liqZones = stopHunt.activeZones;
+      recentSweepDirs = stopHunt.recentSweepDirs;
+    }
+
     const result: CachedTfAnalysis = {
       lastBarOpenTime: latest.openTime,
       computedAt: now,
@@ -415,6 +559,10 @@ export class MultiTimeframeForecastEngine {
       isTripleWaveAligned: analysis.isTripleWaveAligned,
       isLowConfidence: analysis.isLowConfidence,
       smartBias: analysis.smartBias ?? 0,
+      rVol1h,
+      whaleTrapSignal,
+      liqZones,
+      recentSweepDirs,
       summary: {
         // Tôn trọng cầu dao an toàn isLowConfidence: không phát tín hiệu hướng khi lịch sử phân hóa
         bias: analysis.isLowConfidence ? "NEUTRAL" : resolveBias(dom.expectedReturnPct, biasThresholdPct),
@@ -497,6 +645,41 @@ export class MultiTimeframeForecastEngine {
       }
     }
 
+    // Lớp bảo vệ Liq Shield: nếu SL gốc nằm sát hoặc bên trong tường quét râu Pivot 1H (±0.5%–1.5%)
+    // thì tự động nới SL ra sau mép ngoài tường +0.25% (trong ngưỡng SL <= 5.5% và R:R >= minRiskRewardRatio)
+    let liqTag = "";
+    if (direction !== "NEUTRAL" && ana1h.liqZones && ana1h.liqZones.length > 0 && entry > 0) {
+      const riskWalls = ana1h.liqZones.filter((z) =>
+        isLong ? z.direction === "LONG" && z.priceTop <= entry : z.direction === "SHORT" && z.priceBottom >= entry
+      );
+      let nearestWall: StopHuntZone | null = null;
+      let minWallDist = Infinity;
+      for (const w of riskWalls) {
+        const edge = isLong ? w.priceBottom : w.priceTop;
+        const dist = Math.abs(sl - edge) / entry;
+        if (dist < minWallDist) {
+          minWallDist = dist;
+          nearestWall = w;
+        }
+      }
+      if (nearestWall) {
+        const outerEdge = isLong ? nearestWall.priceBottom : nearestWall.priceTop;
+        const slInsideOrBefore = isLong ? sl >= outerEdge : sl <= outerEdge;
+        const safeMarginPct = Math.abs(sl - outerEdge) / entry;
+        if (slInsideOrBefore || safeMarginPct < 0.005) {
+          const nudgedSl = isLong ? outerEdge * 0.9975 : outerEdge * 1.0025;
+          const newGap = Math.abs(entry - nudgedSl);
+          const newGapPct = newGap / entry;
+          const newReward = Math.abs(tp3 - entry);
+          const newRR = newGap > 0 ? newReward / newGap : 0;
+          if (newGapPct <= 0.055 && newRR >= config.minRiskRewardRatio) {
+            sl = nudgedSl;
+            liqTag = " + Né Liq";
+          }
+        }
+      }
+    }
+
     const risk = Math.abs(entry - sl);
     const reward = Math.abs(tp3 - entry);
     const rr = risk > 0 ? Math.round((reward / risk) * 100) / 100 : 1.0;
@@ -564,11 +747,19 @@ export class MultiTimeframeForecastEngine {
       }
     }
 
+    const sb = ana1h.smartBias ?? 0;
+    const hasSweepBonus =
+      direction !== "NEUTRAL" &&
+      Boolean(ana1h.recentSweepDirs?.has(isLong ? "SHORT" : "LONG"));
+    if (hasSweepBonus) score += 4;
+    if (direction !== "NEUTRAL" && ana1h.whaleTrapSignal === direction) score += 5;
+
     // Hội tụ Sức mạnh Ngành & Leader kéo ngành (Sector Confluence Bonus)
     let sectorTag = "";
+    let isSectorAligned = false;
     if (direction !== "NEUTRAL" && sectorInfo) {
       const secTrend = sectorInfo.weightedChange24hPct;
-      const isSectorAligned = (isLong && secTrend >= 1.5) || (!isLong && secTrend <= -1.5);
+      isSectorAligned = (isLong && secTrend >= 1.5) || (!isLong && secTrend <= -1.5);
       const isSectorOpposite = (isLong && secTrend <= -3.0) || (!isLong && secTrend >= 3.0);
       const isSectorLeader = sectorInfo.leaderSymbol === asset.symbol;
       if (isSectorAligned) {
@@ -588,10 +779,12 @@ export class MultiTimeframeForecastEngine {
     const tier: SignalTier =
       finalScore >= 80 ? "S-TIER" : finalScore >= 68 ? "A-TIER" : finalScore >= 52 ? "WATCH" : "AVOID";
 
-    // MÁY TRẠNG THÁI THỜI ĐIỂM VÀNG NGHIÊM NGẶT:
-    // 1. Cấm tuyệt đối vào lệnh ngược pha 1D
-    // 2. Bắt buộc có đủ nến 5M mới được cấp GOLDEN_TRIGGER
-    // 3. Điểm hợp nhất phải >= 60 mới lên Kèo Vàng
+    // MÁY TRẠNG THÁI THỜI ĐIỂM VÀNG — PHÂN TẦNG 5 KÊNH ĐỘC LẬP:
+    // Kênh 1: WHALE_TRAP (Tachyon bẫy cá mập / Phân kỳ CVD)
+    // Kênh 2: SWEEP_REVERSAL (Vừa quét xong tường Liq Pivot 1H + CVD đồng thuận)
+    // Kênh 3: RS_BREAKOUT (Tách đàn RS >= 2.5% + R-Vol >= 1.25x + CVD đồng thuận)
+    // Kênh 4: SECTOR_POC (Ngành dẫn sóng + giá hồi sát vùng cân bằng POC <= 1.5%)
+    // Kênh 5: TREND (Đồng pha 1D + 1H + CVD không phản mạnh)
     let triggerState: EntryTriggerState = "WATCHING";
     let triggerReason = "Chờ hội tụ đủ điều kiện đa khung";
 
@@ -601,36 +794,50 @@ export class MultiTimeframeForecastEngine {
       rr >= config.minRiskRewardRatio;
 
     const pastTp1 = isLong ? curPrice >= tp1 : curPrice <= tp1;
-    const smartBias = ana1h.smartBias ?? 0;
+    const smartBias = sb;
     const is1dAligned = direction !== "NEUTRAL" && ana1d.summary.bias === direction;
-    const isRsLeader =
-      direction !== "NEUTRAL" &&
-      ((isLong && asset.rsVsBtc24h >= 1.5) || (!isLong && asset.rsVsBtc24h <= -1.5));
     const isSmartFlowSupport =
-      direction !== "NEUTRAL" && ((isLong && smartBias >= 0.05) || (!isLong && smartBias <= -0.05));
+      direction !== "NEUTRAL" && ((isLong && smartBias >= 0.02) || (!isLong && smartBias <= -0.02));
+    const isSmartFlowNotOpposite =
+      direction !== "NEUTRAL" && ((isLong && smartBias > -0.25) || (!isLong && smartBias < 0.25));
+    const rVol1h = ana1h.rVol1h ?? 1;
+    const nearPoc =
+      ana1h.pocPrice > 0 && curPrice > 0 && Math.abs(curPrice - ana1h.pocPrice) / curPrice <= 0.015;
+
+    const ch1WhaleTrap = meets1H && ana1h.whaleTrapSignal === direction;
+    const ch2Sweep = meets1H && hasSweepBonus && isSmartFlowSupport;
+    const ch3RsBreak =
+      meets1H &&
+      rVol1h >= 1.25 &&
+      isSmartFlowSupport &&
+      ((isLong && asset.rsVsBtc24h >= 2.5) || (!isLong && asset.rsVsBtc24h <= -2.5));
+    const ch4SectorPoc = meets1H && !is1dOpposite && isSectorAligned && nearPoc;
+    const ch5Trend = meets1H && is1dAligned && isSmartFlowNotOpposite;
+
+    let activeChannelTag = "";
+    if (ch1WhaleTrap) activeChannelTag = "[Kênh Whale Trap]";
+    else if (ch2Sweep) activeChannelTag = "[Kênh Sweep Liq]";
+    else if (ch3RsBreak) activeChannelTag = "[Kênh RS Breakout]";
+    else if (ch4SectorPoc) activeChannelTag = "[Kênh Sector POC]";
+    else if (ch5Trend) activeChannelTag = "[Kênh Trend]";
+
     const isPocBlocked =
       ana1h.pocPrice > 0 &&
+      !ch4SectorPoc &&
       ((isLong && entry < ana1h.pocPrice && ana1h.pocPrice - entry < risk * 0.35) ||
         (!isLong && entry > ana1h.pocPrice && entry - ana1h.pocPrice < risk * 0.35));
 
-    if (is1dOpposite) {
-      triggerState = "WATCHING";
-      triggerReason = `Ngược xu hướng 1D (${ana1d.summary.bias} ${ana1d.summary.probability}%) — Cấm đánh ngược pha`;
-    } else if (!meets1H || finalScore < 58) {
+    if (!meets1H || finalScore < 56) {
       triggerState = "WATCHING";
       triggerReason =
         direction === "NEUTRAL"
           ? "Khung 1H đi ngang trung tính"
           : `Chưa đủ độ tin cậy (Điểm ${finalScore}, Prob 1H ${ana1h.summary.probability}%, R:R 1:${rr})`;
-    } else if (!is1dAligned) {
+    } else if (!activeChannelTag) {
       triggerState = "WATCHING";
-      triggerReason = `Khung 1D đang trung tính (${ana1d.summary.bias}) — Chờ đồng pha 1D rõ ràng`;
-    } else if (!isRsLeader) {
-      triggerState = "WATCHING";
-      triggerReason = `Chưa phải mã dẫn dắt sóng (RS vs BTC ${asset.rsVsBtc24h >= 0 ? "+" : ""}${asset.rsVsBtc24h.toFixed(2)}% < 1.5%)`;
-    } else if (!isSmartFlowSupport) {
-      triggerState = "WATCHING";
-      triggerReason = `Dòng tiền Cá mập/CVD chưa đồng thuận (${smartBias >= 0 ? "+" : ""}${smartBias.toFixed(2)})`;
+      triggerReason = is1dOpposite
+        ? `Ngược 1D (${ana1d.summary.bias}) và chưa có tín hiệu Whale Trap / Sweep / RS Breakout`
+        : `Chưa đạt 1 trong 5 kênh kích hoạt (1D ${ana1d.summary.bias}, RS ${asset.rsVsBtc24h >= 0 ? "+" : ""}${asset.rsVsBtc24h.toFixed(1)}%, CVD ${smartBias >= 0 ? "+" : ""}${smartBias.toFixed(2)})`;
     } else if (isPocBlocked) {
       triggerState = "WATCHING";
       triggerReason = `Vướng tường cản POC @ ${smartRound(ana1h.pocPrice, curPrice)} ngay sát điểm vào`;
@@ -639,18 +846,18 @@ export class MultiTimeframeForecastEngine {
       triggerReason = `Entry đã trôi ${entryDriftPct}% (R:R thực tế còn 1:${effectiveRR})`;
     } else if (ana5m === null) {
       triggerState = "WAITING_PULLBACK";
-      triggerReason = `1D/1H đạt chuẩn — Đang đồng bộ nến 5M xác nhận cò súng`;
+      triggerReason = `${activeChannelTag}${liqTag} — Đang đồng bộ nến 5M xác nhận cò súng`;
     } else if (entryDriftPct <= config.maxEntryDriftPct) {
       if (is5mAligned) {
         triggerState = "GOLDEN_TRIGGER";
-        triggerReason = `Đồng pha ${direction} 1D + 1H + 5M + SmartFlow tại vùng Entry 5M tối ưu${sectorTag}`;
+        triggerReason = `${activeChannelTag}${liqTag} Đồng pha ${direction} tại vùng Entry 5M tối ưu${sectorTag}`;
       } else {
         triggerState = "WAITING_PULLBACK";
-        triggerReason = `1D/1H thuận ${direction} nhưng 5M đang ${ana5m.summary.bias}`;
+        triggerReason = `${activeChannelTag}${liqTag} Đạt chuẩn ${direction} nhưng 5M đang ${ana5m.summary.bias}`;
       }
     } else {
       triggerState = "WAITING_PULLBACK";
-      triggerReason = `Chờ hồi về vùng Entry 5M (đang lệch ${entryDriftPct}%)`;
+      triggerReason = `${activeChannelTag}${liqTag} Chờ hồi về vùng Entry 5M (lệch ${entryDriftPct}%)`;
     }
 
     return {
