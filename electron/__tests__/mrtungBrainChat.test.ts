@@ -179,5 +179,8 @@ describe("MrTung Brain Chat Local", () => {
     const fiveChanRes = askMrTungBrain("5 kênh Kèo Vàng là gì?", sampleCtx);
     expect(fiveChanRes.intent).toBe("GLOSSARY_GUIDE");
     expect(fiveChanRes.text).toContain("Whale Trap");
+
+    const sectorRes = askMrTungBrain("Ngành nào đang hút tiền mạnh?", sampleCtx);
+    expect(sectorRes.intent).toBe("MARKET_SECTORS");
   });
 });

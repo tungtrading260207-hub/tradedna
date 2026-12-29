@@ -431,7 +431,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
     !explicitSymbol &&
     (isGlossaryQuery ||
       isWhySystemQuestion ||
-      /(khong (tu dong )?(vao|dat|mo|khop) lenh|mat tien|hut tien|lech so du|treo 35s|websocket|ws-fapi|-4005|-4120|-2015|-2008|-4048|-4061|bao tri|sua loi|tat cuong buc|mat dien|tat app|lay key|tao key|tao api|api key|huong dan|phan tich ma|tradingview|bat dau|nguoi moi|toi uu nhat|van hanh|van khong duoc|van loi|truong hop [1-4]|so [1-4]|buoc [1-5]|networkmenu|chot non|cat non|tu dong dong|tu huy)/.test(
+      /(khong (tu dong )?(vao|dat|mo|khop) lenh|mat tien|(bi |vi |so du |tien )hut tien|lech so du|treo 35s|websocket|ws-fapi|-4005|-4120|-2015|-2008|-4048|-4061|bao tri|sua loi|tat cuong buc|mat dien|tat app|lay key|tao key|tao api|api key|huong dan|phan tich ma|tradingview|bat dau|nguoi moi|toi uu nhat|van hanh|van khong duoc|van loi|truong hop [1-4]|so [1-4]|buoc [1-5]|networkmenu|chot non|cat non|tu dong dong|tu huy)/.test(
         norm
       ));
   const isDeepDive =
@@ -803,7 +803,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
   ) {
     if (ctx.lastIntent === "TROUBLESHOOTING_MATRIX_GUIDE" || ctx.lastIntent === "TROUBLESHOOT_FOLLOWUP") {
       const diag = buildLiveDiagnosticSummary(ctx);
-      if (/(1|so du|mat tien|hut tien|dong khan cap)/.test(norm)) {
+      if (/(1|so du|mat tien|(bi |vi |so du |tien )hut tien|dong khan cap)/.test(norm)) {
         return {
           intent: "TROUBLESHOOT_FOLLOWUP",
           resolvedSymbol: null,
@@ -961,7 +961,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
   if (
     !explicitSymbol &&
     (isWhySystemQuestion ||
-      /(mat tien|hut tien|bi tru|lech so du|khong khop|hoang mang|khong thay lenh|khong (tu dong )?(vao|dat|mo|khop) lenh|dung im|treo 35s|websocket|ws-fapi|-4005|-4120|bao tri|sua loi|co phai loi|networkmenu|chot non|cat non|tu dong dong|tu huy)/.test(
+      /(mat tien|(bi |vi |so du |tien )hut tien|bi tru|lech so du|khong khop|hoang mang|khong thay lenh|khong (tu dong )?(vao|dat|mo|khop) lenh|dung im|treo 35s|websocket|ws-fapi|-4005|-4120|bao tri|sua loi|co phai loi|networkmenu|chot non|cat non|tu dong dong|tu huy)/.test(
         norm
       ))
   ) {

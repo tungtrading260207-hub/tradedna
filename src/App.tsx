@@ -1039,7 +1039,7 @@ export default function App() {
                       </span>
                     </div>
                     <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
-                      <span className="text-muted-foreground">Phễu 4 Nguồn (Vol + Ngành + RS)</span>
+                      <span className="text-muted-foreground">Phễu 5 Nguồn (Vol + Ngành + RS + Dòng tiền)</span>
                       <span className="font-semibold text-primary">
                         {forecast
                           ? `${forecast.evaluatedCount} mã (${forecast.goldenTriggerCount} Kèo Vàng • ${forecast.sTierCount} S-Tier)`
