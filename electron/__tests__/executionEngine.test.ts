@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CircuitBreaker } from "../core/circuitBreaker";
+import { BinanceTradeClient } from "../execution/binanceTradeClient";
 import { ExecutionEngine, quantizeByStep } from "../execution/executionEngine";
 import { analyzeSingleAsset } from "../forecast/singleAssetAnalyzer";
 import { DEFAULT_ENGINE_CONFIG, LocalDatabase } from "../storage/sqlite";
@@ -1392,6 +1393,62 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
       expect(ord2.leverage).toBe(20);
     } finally {
       db.close();
+    }
+  });
+
+  it("BinanceTradeClient tự đồng bộ Time Offset khi gặp -1021 và tách riêng CircuitBreaker Đọc vs Đặt/Đóng lệnh", async () => {
+    const orderBreaker = new CircuitBreaker({ name: "TEST_ORDER", failureThreshold: 2, cooldownMs: 60_000 });
+    const readBreaker = new CircuitBreaker({ name: "TEST_READ", failureThreshold: 2, cooldownMs: 60_000 });
+    const client = new BinanceTradeClient(orderBreaker, readBreaker);
+    const creds = { apiKey: "k", apiSecret: "s", testnet: false };
+
+    const origFetch = globalThis.fetch;
+    let timeCalls = 0;
+    let getCalls = 0;
+    try {
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.includes("/fapi/v1/time")) {
+          timeCalls++;
+          // Lần 1 giả lập chưa khớp (offset 0), lần 2 (force resync sau -1021) trả serverTime +12s
+          const serverTime = timeCalls === 1 ? Date.now() : Date.now() + 12_000;
+          return new Response(JSON.stringify({ serverTime }), { status: 200 });
+        }
+        if (url.includes("/fapi/v2/balance")) {
+          getCalls++;
+          if (getCalls === 1) {
+            return new Response(
+              JSON.stringify({ code: -1021, msg: "Timestamp for this request is outside of the recvWindow." }),
+              { status: 400 }
+            );
+          }
+          if (getCalls === 2) {
+            return new Response(JSON.stringify([{ asset: "USDT", balance: "1234.5", availableBalance: "1000" }]), {
+              status: 200,
+            });
+          }
+          return new Response("timeout error", { status: 500 });
+        }
+        if (url.includes("/fapi/v1/order")) {
+          return new Response(JSON.stringify({ orderId: 999, avgPrice: "100", executedQty: "1" }), { status: 200 });
+        }
+        return new Response("{}", { status: 200 });
+      }) as typeof fetch;
+
+      // 1. Gặp -1021 ở GET balance -> tự resync /time lần 2 và thành công
+      const bal = await client.fetchUsdtBalanceDetails(creds);
+      expect(bal.walletBalance).toBe(1234.5);
+      expect(timeCalls).toBe(2);
+
+      // 2. Làm readBreaker ngắt mạch (2 lỗi HTTP 500) -> lần 3 bị chặn bởi cầu dao TEST_READ
+      await expect(client.fetchUsdtBalanceDetails(creds)).rejects.toThrow();
+      await expect(client.fetchUsdtBalanceDetails(creds)).rejects.toThrow();
+      await expect(client.fetchUsdtBalanceDetails(creds)).rejects.toThrow("TEST_READ");
+
+      // 3. orderBreaker vẫn CLOSED -> lệnh đóng vị thế khẩn cấp (POST) vẫn hoạt động bình thường!
+      await expect(client.closePositionMarket(creds, "BTCUSDT", "LONG", 0.1)).resolves.toBeUndefined();
+    } finally {
+      globalThis.fetch = origFetch;
     }
   });
 });

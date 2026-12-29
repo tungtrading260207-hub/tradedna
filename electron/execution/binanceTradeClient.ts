@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { CircuitBreaker } from "../core/circuitBreaker";
+import { CircuitBreaker } from "../core/circuitBreaker";
 
 export interface BinanceTradeCredentials {
   apiKey: string;
@@ -57,11 +57,15 @@ export class EmergencyClosedOrderError extends Error {
 }
 
 export class BinanceTradeClient {
-  private readonly breaker: CircuitBreaker;
+  private readonly orderBreaker: CircuitBreaker;
+  private readonly readBreaker: CircuitBreaker;
   private readonly testnetBaseUrlByKey = new Map<string, string>();
+  private readonly timeOffsetByHost = new Map<string, { offsetMs: number; syncedAt: number }>();
 
-  constructor(breaker: CircuitBreaker) {
-    this.breaker = breaker;
+  constructor(breaker: CircuitBreaker, readBreaker?: CircuitBreaker) {
+    this.orderBreaker = breaker;
+    this.readBreaker =
+      readBreaker ?? new CircuitBreaker({ name: "BINANCE_READ", failureThreshold: 5, cooldownMs: 10_000 });
   }
 
   private getBaseUrl(creds: BinanceTradeCredentials): string {
@@ -73,38 +77,77 @@ export class BinanceTradeClient {
     return crypto.createHmac("sha256", secret).update(query).digest("hex");
   }
 
+  private async syncServerTime(baseUrl: string, force = false): Promise<number> {
+    const cached = this.timeOffsetByHost.get(baseUrl);
+    const now = Date.now();
+    if (!force && cached && now - cached.syncedAt < 10 * 60 * 1000) {
+      return cached.offsetMs;
+    }
+    try {
+      const t0 = Date.now();
+      const res = await fetch(`${baseUrl}/fapi/v1/time`, {
+        method: "GET",
+        signal: AbortSignal.timeout(5_000),
+      });
+      const t1 = Date.now();
+      if (res.ok) {
+        const data = (await res.json()) as { serverTime?: number };
+        if (typeof data.serverTime === "number" && Number.isFinite(data.serverTime)) {
+          const offsetMs = data.serverTime - Math.round((t0 + t1) / 2);
+          this.timeOffsetByHost.set(baseUrl, { offsetMs, syncedAt: t1 });
+          return offsetMs;
+        }
+      }
+    } catch {
+      // Giữ offset cũ nếu endpoint /time tạm thời không phản hồi
+    }
+    return cached?.offsetMs ?? 0;
+  }
+
   private async signedRequest<T>(
     creds: BinanceTradeCredentials,
     method: "GET" | "POST" | "DELETE",
     path: string,
     params: Record<string, string | number | boolean> = {}
   ): Promise<T> {
-    return this.breaker.execute(async () => {
-      const qs = new URLSearchParams();
-      for (const [k, v] of Object.entries(params)) {
-        if (v !== undefined && v !== null) qs.append(k, String(v));
+    const activeBreaker = method === "GET" ? this.readBreaker : this.orderBreaker;
+    const baseUrl = this.getBaseUrl(creds);
+
+    return activeBreaker.execute(async () => {
+      const executeOnce = async (offsetMs: number): Promise<{ ok: boolean; status: number; text: string }> => {
+        const qs = new URLSearchParams();
+        for (const [k, v] of Object.entries(params)) {
+          if (v !== undefined && v !== null) qs.append(k, String(v));
+        }
+        qs.append("recvWindow", "10000");
+        qs.append("timestamp", String(Date.now() + offsetMs));
+
+        const queryString = qs.toString();
+        const signature = this.sign(queryString, creds.apiSecret);
+        const url = `${baseUrl}${path}?${queryString}&signature=${signature}`;
+
+        const res = await fetch(url, {
+          method,
+          signal: AbortSignal.timeout(10_000),
+          headers: {
+            "X-MBX-APIKEY": creds.apiKey,
+            Accept: "application/json",
+          },
+        });
+        return { ok: res.ok, status: res.status, text: await res.text() };
+      };
+
+      const offsetMs = await this.syncServerTime(baseUrl, false);
+      let resp = await executeOnce(offsetMs);
+      if (!resp.ok && resp.text.includes("-1021")) {
+        const resyncedOffset = await this.syncServerTime(baseUrl, true);
+        resp = await executeOnce(resyncedOffset);
       }
-      qs.append("recvWindow", "5000");
-      qs.append("timestamp", String(Date.now()));
 
-      const queryString = qs.toString();
-      const signature = this.sign(queryString, creds.apiSecret);
-      const url = `${this.getBaseUrl(creds)}${path}?${queryString}&signature=${signature}`;
-
-      const res = await fetch(url, {
-        method,
-        signal: AbortSignal.timeout(10_000),
-        headers: {
-          "X-MBX-APIKEY": creds.apiKey,
-          Accept: "application/json",
-        },
-      });
-
-      const text = await res.text();
-      if (!res.ok) {
-        throw new Error(`Binance Trade HTTP ${res.status}: ${text}`);
+      if (!resp.ok) {
+        throw new Error(`Binance Trade HTTP ${resp.status}: ${resp.text}`);
       }
-      return JSON.parse(text) as T;
+      return JSON.parse(resp.text) as T;
     });
   }
 
