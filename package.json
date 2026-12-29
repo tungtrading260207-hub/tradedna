@@ -34,8 +34,18 @@
     "win": {
       "icon": "public/tradedna.ico",
       "target": [
-        { "target": "nsis", "arch": ["x64"] },
-        { "target": "portable", "arch": ["x64"] }
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
       ]
     },
     "nsis": {
@@ -49,6 +59,7 @@
     }
   },
   "dependencies": {
+    "bytenode": "^2.3.0",
     "clsx": "^2.1.1",
     "lucide-react": "^0.462.0",
     "p-limit": "^7.3.1",

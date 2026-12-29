@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   Script sản xuất hàng loạt USB Dongle TradeDNA (V8 Bytecode + Khóa phần cứng + Thư mục ẩn + Launcher Logo).
 .EXAMPLE

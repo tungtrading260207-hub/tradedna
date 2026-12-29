@@ -312,13 +312,13 @@ export class MultiTimeframeForecastEngine {
       const isPriority = priority.has(asset.symbol);
       // Các mã đang có lệnh mở (isPriority) luôn tính lại dự phóng 1H và 5M MỖI PHÚT (ttl = 0)
       const ana1d = this.runWithCache(asset.symbol, "1d", rb1d, 30, 15 * 60_000, now, 1.5);
-      const ana1h = this.runWithCache(asset.symbol, "1h", rb1h, 30, isPriority ? 0 : 5 * 60_000, now, 1.2);
+      const ana1h = this.runWithCache(asset.symbol, "1h", rb1h, 30, isPriority ? 0 : 5 * 60_000, now, 1.2, rb1d);
       if (!ana1d || !ana1h) continue;
 
       const rb5m = params.ringBuffers.get(`${asset.symbol}:5m`);
       const ana5m =
         rb5m && rb5m.size >= 120
-          ? this.runWithCache(asset.symbol, "5m", rb5m, 30, isPriority ? 0 : 60_000, now, 0.35)
+          ? this.runWithCache(asset.symbol, "5m", rb5m, 30, isPriority ? 0 : 60_000, now, 0.35, rb1h)
           : null;
 
       const item = this.buildRankingItem({
@@ -410,7 +410,9 @@ export class MultiTimeframeForecastEngine {
       // Đảm bảo có cache dự phóng nếu RingBuffer vừa được nạp bổ sung on-demand
       let cached = this.tfCache.get(`${params.symbol}:${interval}`);
       if (!cached && rb.size >= 120) {
-        cached = this.runWithCache(params.symbol, interval, rb, 30, 60_000, now, biasThreshold) ?? undefined;
+        const htfInterval = interval === "5m" ? "1h" : interval === "1h" ? "1d" : null;
+        const htfRb = htfInterval ? params.ringBuffers.get(`${params.symbol}:${htfInterval}`) : undefined;
+        cached = this.runWithCache(params.symbol, interval, rb, 30, 60_000, now, biasThreshold, htfRb) ?? undefined;
       }
 
       const fullHistory = toKlines(rb.toArray());
@@ -497,7 +499,8 @@ export class MultiTimeframeForecastEngine {
     futureBarsCount: number,
     ttlMs: number,
     now: number,
-    biasThresholdPct: number
+    biasThresholdPct: number,
+    htfRb?: CandleRingBuffer
   ): CachedTfAnalysis | null {
     const latest = rb.latest();
     if (!latest) return null;
@@ -509,9 +512,12 @@ export class MultiTimeframeForecastEngine {
     }
 
     const bars = toKlines(rb.toArray());
+    const htfBars = htfRb && htfRb.size >= 25 ? toKlines(htfRb.toArray()) : undefined;
     const analysis = runQuantumKineticFractal30(bars, {
       futureBarsCount,
       isCrypto: true,
+      timeframe: interval,
+      htfBars,
       lookbackHistory: bars.length,
     });
 

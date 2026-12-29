@@ -181,9 +181,16 @@ export function analyzeSingleAsset(params: {
   const offset = kl.length - displayKl.length;
 
   // --- BIỂU ĐỒ 1: ChronoFractal 30 Nến + POC ---
+  const htfRaw =
+    params.interval === "15m"
+      ? params.h1Bars
+      : params.interval === "1h" || params.interval === "4h"
+      ? params.d1Bars
+      : undefined;
+  const htfBars = htfRaw && htfRaw.length >= 25 ? toKlines(htfRaw) : undefined;
   const chrono =
     kl.length >= 120
-      ? runQuantumKineticFractal30(kl, { futureBarsCount: 30, isCrypto: true, lookbackHistory: kl.length })
+      ? runQuantumKineticFractal30(kl, { futureBarsCount: 30, isCrypto: true, timeframe: params.interval, htfBars, lookbackHistory: kl.length })
       : null;
   const dom = chrono ? chrono.scenarios.find((s) => s.id === "DOMINANT") ?? chrono.scenarios[0] : null;
   const expectedRet = dom?.expectedReturnPct ?? 0;

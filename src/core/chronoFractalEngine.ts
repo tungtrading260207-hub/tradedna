@@ -80,7 +80,23 @@ export interface ChronoAnalysisOptions {
   minSimilarityThreshold?: number; // Mặc định 0.68
   lookbackHistory?: number; // Mặc định 2500 nến (Tăng nến thô)
   isCrypto?: boolean;
+  timeframe?: string; // Khung thời gian thực tế ("1d", "4h", "1h", "5m")
+  htfBars?: Kline[]; // Nến khung lớn hơn (1H cho 5M, 1D cho 1H) để lọc đồng pha vĩ mô (0% lookahead)
   fastAuditMode?: boolean; // Cờ tối ưu hóa siêu tốc dành cho kiểm định cuốn chiếu (Walk-Forward)
+}
+
+/**
+ * Làm tròn giá thích ứng theo thang giá tài sản (bảo toàn micro-price < 0.01)
+ */
+export function roundByPricePrecision(value: number, refPrice: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const p = Math.abs(refPrice || value);
+  let decimals = 4;
+  if (p > 0 && p < 0.0001) decimals = 8;
+  else if (p < 0.001) decimals = 7;
+  else if (p < 0.01) decimals = 6;
+  else if (p < 0.1) decimals = 5;
+  return parseFloat(value.toFixed(decimals));
 }
 
 // Trọng số chuyên gia 12 chiều của Vector Trạng Thái Vi Mô
@@ -126,14 +142,19 @@ export function computeQuickATR(bars: Kline[], period = 14): number {
 /**
  * Tính toán nhanh Volume Profile & POC trên cửa sổ nến
  */
-export function computeQuickPOC(bars: Kline[], binCount = 24): { poc: number; vah: number; val: number } {
-  if (!bars || bars.length === 0) return { poc: 0, vah: 0, val: 0 };
+const SHARED_POC_BINS = new Float64Array(24);
+
+/**
+ * Tính toán nhanh Volume Profile & POC trên cửa sổ nến [startIdx..endIdx] (Zero-Allocation)
+ */
+export function computeQuickPOCRange(bars: Kline[], startIdx: number, endIdx: number, binCount = 24): { poc: number; vah: number; val: number } {
+  if (!bars || endIdx < startIdx) return { poc: 0, vah: 0, val: 0 };
 
   let minP = Infinity;
   let maxP = -Infinity;
   let totalVol = 0;
 
-  for (let i = 0; i < bars.length; i++) {
+  for (let i = startIdx; i <= endIdx; i++) {
     const b = bars[i];
     if (b.low < minP) minP = b.low;
     if (b.high > maxP) maxP = b.high;
@@ -141,60 +162,59 @@ export function computeQuickPOC(bars: Kline[], binCount = 24): { poc: number; va
   }
 
   if (minP >= maxP || !Number.isFinite(minP) || !Number.isFinite(maxP)) {
-    const last = bars[bars.length - 1].close;
+    const last = bars[endIdx].close;
     return { poc: last, vah: last, val: last };
   }
 
   const delta = (maxP - minP) / binCount;
-  const bins = new Float64Array(binCount);
+  const bins = binCount === 24 ? SHARED_POC_BINS : new Float64Array(binCount);
+  bins.fill(0);
 
-  for (let i = 0; i < bars.length; i++) {
+  for (let i = startIdx; i <= endIdx; i++) {
     const b = bars[i];
-    const vol = b.volume || 0;
-    if (vol <= 0) continue;
-    const mid = (b.high + b.low + b.close) / 3;
-    const binIdx = Math.min(binCount - 1, Math.max(0, Math.floor((mid - minP) / delta)));
-    bins[binIdx] += vol;
+    const typical = (b.high + b.low + b.close) / 3;
+    let binIdx = Math.floor((typical - minP) / delta);
+    if (binIdx < 0) binIdx = 0;
+    if (binIdx >= binCount) binIdx = binCount - 1;
+    bins[binIdx] += b.volume || 1;
   }
 
-  let maxVol = -1;
-  let maxIdx = 0;
+  let pocBin = 0;
+  let maxBinVol = -1;
   for (let i = 0; i < binCount; i++) {
-    if (bins[i] > maxVol) {
-      maxVol = bins[i];
-      maxIdx = i;
+    if (bins[i] > maxBinVol) {
+      maxBinVol = bins[i];
+      pocBin = i;
     }
   }
 
-  const poc = minP + (maxIdx + 0.5) * delta;
-  // 70% Value Area
-  const targetAreaVol = totalVol * 0.7;
-  let accVol = bins[maxIdx];
-  let up = maxIdx;
-  let down = maxIdx;
+  const poc = minP + (pocBin + 0.5) * delta;
+  const targetVaVol = totalVol * 0.70;
+  let currentVaVol = bins[pocBin];
+  let left = pocBin;
+  let right = pocBin;
 
-  while (accVol < targetAreaVol && (up < binCount - 1 || down > 0)) {
-    const nextUpVol = up < binCount - 1 ? bins[up + 1] : -1;
-    const nextDownVol = down > 0 ? bins[down - 1] : -1;
-
-    if (nextUpVol >= nextDownVol && up < binCount - 1) {
-      up++;
-      accVol += bins[up];
-    } else if (down > 0) {
-      down--;
-      accVol += bins[down];
-    } else if (up < binCount - 1) {
-      up++;
-      accVol += bins[up];
+  while (currentVaVol < targetVaVol && (left > 0 || right < binCount - 1)) {
+    const leftVol = left > 0 ? bins[left - 1] : -1;
+    const rightVol = right < binCount - 1 ? bins[right + 1] : -1;
+    if (leftVol >= rightVol && left > 0) {
+      left--;
+      currentVaVol += bins[left];
+    } else if (right < binCount - 1) {
+      right++;
+      currentVaVol += bins[right];
     } else {
       break;
     }
   }
 
-  const vah = minP + (up + 1) * delta;
-  const val = minP + down * delta;
-
+  const val = minP + left * delta;
+  const vah = minP + (right + 1) * delta;
   return { poc, vah, val };
+}
+
+export function computeQuickPOC(bars: Kline[], binCount = 24): { poc: number; vah: number; val: number } {
+  return computeQuickPOCRange(bars, 0, (bars?.length || 0) - 1, binCount);
 }
 
 /**
@@ -209,22 +229,22 @@ export function extractMicrostructureVector(
   const close = cur.close;
   const effectiveAtr = atr > 0 ? atr : Math.max(1, close * 0.01);
 
-  // Cửa sổ quan sát cục bộ 50 nến trước idx
+  // Cửa sổ quan sát cục bộ 50 nến trước idx (Zero-Allocation: dùng chỉ số trực tiếp, không slice)
   const windowStart = Math.max(0, idx - 50);
-  const localWindow = bars.slice(windowStart, idx + 1);
+  const winLen = idx - windowStart + 1;
 
-  // 1. POC & Value Area
-  const { poc, vah, val } = computeQuickPOC(localWindow);
-  const s1 = Math.max(-3.0, Math.min(3.0, (close - poc) / effectiveAtr));
+  // 1. POC & Value Area (chuẩn hóa thang [-1.5, 1.5])
+  const { poc, vah, val } = computeQuickPOCRange(bars, windowStart, idx);
+  const s1 = Math.max(-1.5, Math.min(1.5, ((close - poc) / effectiveAtr) * 0.5));
   const s2 = close > vah ? 1.0 : close < val ? -1.0 : 0.0;
 
-  // 2. Order Block gần nhất
+  // 2. Order Block gần nhất (chuẩn hóa thang [-1.5, 1.5])
   let obPrice = poc;
   let minObDist = Infinity;
-  for (let i = localWindow.length - 2; i >= Math.max(0, localWindow.length - 20); i--) {
-    const b = localWindow[i];
-    const isBig = (b.high - b.low) > effectiveAtr * 1.2;
-    if (isBig) {
+  const obMinIdx = Math.max(windowStart, idx - 19);
+  for (let i = idx - 1; i >= obMinIdx; i--) {
+    const b = bars[i];
+    if ((b.high - b.low) > effectiveAtr * 1.2) {
       const mid = (b.high + b.low) / 2;
       const dist = Math.abs(close - mid);
       if (dist < minObDist) {
@@ -233,98 +253,117 @@ export function extractMicrostructureVector(
       }
     }
   }
-  const s3 = Math.max(-3.0, Math.min(3.0, (close - obPrice) / effectiveAtr));
+  const s3 = Math.max(-1.5, Math.min(1.5, ((close - obPrice) / effectiveAtr) * 0.5));
 
-  // 3. CVD Slope (Tận dụng True Delta nếu có Taker Buy Volume từ sàn)
+  // 3. CVD Slope & 4. Tachyon Net Force & 5. Vol20 & 6. High/Low & 7. VWAP (Gộp một lượt duyệt O(W))
   let cvdSum = 0;
-  const cvdSeries: number[] = [];
+  let cvdAtMinus5 = 0;
   let sumVol5 = 0;
-  for (let i = 0; i < localWindow.length; i++) {
-    const b = localWindow[i];
-    let deltaVol = 0;
-    if (b.takerBuyVolume !== undefined && Number.isFinite(b.takerBuyVolume)) {
-      // True Delta từ Order Flow: Taker Buy - Taker Sell
-      const takerSell = Math.max(0, (b.volume || 0) - b.takerBuyVolume);
-      deltaVol = b.takerBuyVolume - takerSell;
-    } else {
-      // Fallback xấp xỉ qua Williams Accumulation/Distribution theo bóng nến
-      const range = b.high - b.low || 1;
-      deltaVol = ((b.close - b.low) - (b.high - b.close)) / range * (b.volume || 0);
-    }
-    cvdSum += deltaVol;
-    cvdSeries.push(cvdSum);
-
-    if (i >= localWindow.length - 5) {
-      sumVol5 += (b.volume || 0);
-    }
-  }
-  const cvdLen = cvdSeries.length;
-  const cvdDelta = cvdLen >= 5 ? cvdSeries[cvdLen - 1] - cvdSeries[cvdLen - 5] : 0;
-  const avgVol5 = sumVol5 > 0 ? sumVol5 / 5 : (localWindow[localWindow.length - 1].volume || 1);
-  const s4 = Math.max(-2.5, Math.min(2.5, cvdDelta / avgVol5));
-
-  // 4. Tachyon Net Force (Dư lực dòng tiền tích lũy)
   let upVol = 0;
   let downVol = 0;
-  for (let i = Math.max(0, localWindow.length - 14); i < localWindow.length; i++) {
-    const b = localWindow[i];
+  let sumVol20 = 0;
+  let countVol20 = 0;
+  let sumTradeSize20 = 0;
+  let countTradeSize20 = 0;
+  let sumTrades20 = 0;
+  let countTrades20 = 0;
+  let prevHigh = close;
+  let prevLow = close;
+  let sumPv = 0;
+  let sumV = 0;
+  let mfiPos = 0;
+  let mfiNeg = 0;
+
+  const vol20Start = Math.max(windowStart, idx - 19);
+  const flow14Start = Math.max(windowStart, idx - 13);
+  const mfiStart = Math.max(windowStart + 1, idx - 13);
+  const prevExclEnd = idx - 3;
+
+  for (let i = windowStart; i <= idx; i++) {
+    const b = bars[i];
+    const bVol = b.volume || 0;
+    let deltaVol = 0;
     if (b.takerBuyVolume !== undefined && Number.isFinite(b.takerBuyVolume)) {
-      upVol += b.takerBuyVolume;
-      downVol += Math.max(0, (b.volume || 0) - b.takerBuyVolume);
+      const takerSell = Math.max(0, bVol - b.takerBuyVolume);
+      deltaVol = b.takerBuyVolume - takerSell;
     } else {
-      if (b.close >= b.open) upVol += b.volume || 0;
-      else downVol += b.volume || 0;
+      const range = b.high - b.low || 1;
+      deltaVol = ((b.close - b.low) - (b.high - b.close)) / range * bVol;
+    }
+    cvdSum += deltaVol;
+    if (i === idx - 5) cvdAtMinus5 = cvdSum;
+    if (i > idx - 5) sumVol5 += bVol;
+
+    if (i >= flow14Start) {
+      if (b.takerBuyVolume !== undefined && Number.isFinite(b.takerBuyVolume)) {
+        upVol += b.takerBuyVolume;
+        downVol += Math.max(0, bVol - b.takerBuyVolume);
+      } else {
+        if (b.close >= b.open) upVol += bVol;
+        else downVol += bVol;
+      }
+    }
+
+    if (i >= vol20Start) {
+      sumVol20 += bVol;
+      countVol20++;
+      if (b.tradesCount && b.tradesCount > 0) {
+        sumTrades20 += b.tradesCount;
+        countTrades20++;
+        if (bVol > 0) {
+          sumTradeSize20 += bVol / b.tradesCount;
+          countTradeSize20++;
+        }
+      }
+    }
+
+    if (i <= prevExclEnd) {
+      if (b.high > prevHigh) prevHigh = b.high;
+      if (b.low < prevLow) prevLow = b.low;
+    }
+
+    const tp = (b.high + b.low + b.close) / 3;
+    sumPv += tp * (bVol || 1);
+    sumV += (bVol || 1);
+
+    if (i >= mfiStart) {
+      const prevB = bars[i - 1];
+      const tpPrev = (prevB.high + prevB.low + prevB.close) / 3;
+      const flow = tp * bVol;
+      if (tp >= tpPrev) mfiPos += flow;
+      else mfiNeg += flow;
     }
   }
+
+  const cvdDelta = winLen >= 5 ? cvdSum - cvdAtMinus5 : 0;
+  const avgVol5 = sumVol5 > 0 ? sumVol5 / 5 : (cur.volume || 1);
+  const s4 = Math.max(-1.5, Math.min(1.5, (cvdDelta / avgVol5) * 0.6));
+
   const totalFlowVol = upVol + downVol || 1;
   const rawS5 = (upVol - downVol) / totalFlowVol;
-  // Trực giao hóa Gram-Schmidt: Triệt tiêu đa cộng tuyến giữa Taker Balance và CVD Slope
   const s5 = Math.max(-1.0, Math.min(1.0, rawS5 - (0.35 * s4)));
 
-  // 5. Smart Money Volume Weight (Kết hợp Trades Count nếu có)
-  let sumVol20 = 0;
-  const volSlice = localWindow.slice(-20);
-  volSlice.forEach(b => sumVol20 += (b.volume || 0));
-  const avgVol20 = volSlice.length > 0 ? sumVol20 / volSlice.length : 1;
+  const avgVol20 = countVol20 > 0 ? sumVol20 / countVol20 : 1;
   const currentVol = cur.volume || 0;
   let s6 = Math.min(1.0, Math.max(0.0, currentVol / (avgVol20 * 3 || 1)));
-
-  // Nếu có dữ liệu số lệnh (tradesCount), đo lường quy mô lệnh trung bình để phát hiện Whale Block Trades
-  if (cur.tradesCount && cur.tradesCount > 0 && currentVol > 0) {
+  if (cur.tradesCount && cur.tradesCount > 0 && currentVol > 0 && countTradeSize20 > 5) {
     const curTradeSize = currentVol / cur.tradesCount;
-    let sumTradeSize20 = 0;
-    let countTrades20 = 0;
-    volSlice.forEach(b => {
-      if (b.tradesCount && b.tradesCount > 0 && b.volume) {
-        sumTradeSize20 += b.volume / b.tradesCount;
-        countTrades20++;
-      }
-    });
-    if (countTrades20 > 5) {
-      const avgTradeSize20 = sumTradeSize20 / countTrades20;
-      if (curTradeSize > avgTradeSize20 * 1.5) {
-        // Cá mập quét lệnh to: gia tăng trọng số Smart Money
-        s6 = Math.min(1.0, s6 * 1.25);
-      }
+    const avgTradeSize20 = sumTradeSize20 / countTradeSize20;
+    if (curTradeSize > avgTradeSize20 * 1.5) {
+      s6 = Math.min(1.0, s6 * 1.25);
     }
   }
 
-  // 6. SMC Market Structure (BOS / CHoCH)
-  const highs = localWindow.map(b => b.high);
-  const lows = localWindow.map(b => b.low);
-  const prevHigh = Math.max(...highs.slice(0, -3), close);
-  const prevLow = Math.min(...lows.slice(0, -3), close);
   let s7 = 0;
   let smcStructure = "RANGE";
   if (close > prevHigh) {
-    s7 = 2.0;
+    s7 = 1.2;
     smcStructure = "BOS_UP";
   } else if (close < prevLow) {
-    s7 = -2.0;
+    s7 = -1.2;
     smcStructure = "BOS_DOWN";
   }
 
-  // 7. Liquidity Sweep & True VWAP Z-Score
   let s8 = 0;
   let sweepStatus = "NONE";
   if (cur.low < prevLow && cur.close > prevLow) {
@@ -335,26 +374,14 @@ export function extractMicrostructureVector(
     sweepStatus = "BEARISH_SWEEP";
   }
 
-  // True VWAP Z-Score
-  let sumPv = 0;
-  let sumV = 0;
-  for (let k = 0; k < localWindow.length; k++) {
-    const b = localWindow[k];
-    const tp = (b.high + b.low + b.close) / 3;
-    sumPv += tp * (b.volume || 1);
-    sumV += (b.volume || 1);
-  }
   const vwap = sumV > 0 ? sumPv / sumV : close;
   const vwapZ = Math.max(-2.5, Math.min(2.5, (close - vwap) / effectiveAtr));
-  if (s8 === 0) {
-    s8 = vwapZ * 0.4;
-  }
+  if (s8 === 0) s8 = vwapZ * 0.4;
 
-  // 8. FVG & Trade Frequency Intensity
   let s9 = 0;
-  if (localWindow.length >= 3) {
-    const b1 = localWindow[localWindow.length - 3];
-    const b3 = localWindow[localWindow.length - 1];
+  if (winLen >= 3) {
+    const b1 = bars[idx - 2];
+    const b3 = cur;
     if (b1.high < b3.low) {
       const fvgMid = (b1.high + b3.low) / 2;
       s9 = Math.max(-2.0, Math.min(2.0, (close - fvgMid) / effectiveAtr));
@@ -363,45 +390,29 @@ export function extractMicrostructureVector(
       s9 = Math.max(-2.0, Math.min(2.0, (close - fvgMid) / effectiveAtr));
     }
   }
-  if (cur.tradesCount && cur.tradesCount > 0) {
-    let sumTrades20 = 0;
-    let countTrades20 = 0;
-    volSlice.forEach(b => {
-      if (b.tradesCount && b.tradesCount > 0) {
-        sumTrades20 += b.tradesCount;
-        countTrades20++;
-      }
-    });
-    if (countTrades20 > 5) {
-      const avgTrades20 = sumTrades20 / countTrades20;
-      const freqZ = Math.max(-1.5, Math.min(2.5, (cur.tradesCount - avgTrades20) / (avgTrades20 || 1)));
-      s9 = s9 * 0.6 + freqZ * 0.4;
-    }
+  if (cur.tradesCount && cur.tradesCount > 0 && countTrades20 > 5) {
+    const avgTrades20 = sumTrades20 / countTrades20;
+    const freqZ = Math.max(-1.5, Math.min(2.5, (cur.tradesCount - avgTrades20) / (avgTrades20 || 1)));
+    s9 = s9 * 0.6 + freqZ * 0.4;
   }
 
-  // 9. Elliott Wave Phase
   let s10 = 0;
-  if (s7 === 2.0 && s5 > 0.2) s10 = 3.0; // Sóng đẩy 3
-  else if (s7 === 2.0) s10 = 5.0; // Sóng 5
-  else if (s7 === -2.0) s10 = -3.0; // Sóng C gãy
-  else s10 = 1.0;
-
-  // 10. MFI Momentum
-  let mfiPos = 0;
-  let mfiNeg = 0;
-  for (let i = Math.max(1, localWindow.length - 14); i < localWindow.length; i++) {
-    const tp = (localWindow[i].high + localWindow[i].low + localWindow[i].close) / 3;
-    const tpPrev = (localWindow[i - 1].high + localWindow[i - 1].low + localWindow[i - 1].close) / 3;
-    const flow = tp * (localWindow[i].volume || 0);
-    if (tp >= tpPrev) mfiPos += flow;
-    else mfiNeg += flow;
+  const erLookback = Math.min(14, winLen - 1);
+  if (erLookback >= 3) {
+    const startIdxEr = idx - erLookback;
+    const netMove = close - bars[startIdxEr].close;
+    let pathSum = 0;
+    for (let i = startIdxEr + 1; i <= idx; i++) {
+      pathSum += Math.abs(bars[i].close - bars[i - 1].close);
+    }
+    const er = pathSum > 0 ? netMove / pathSum : 0;
+    s10 = Math.max(-1.2, Math.min(1.2, er * 1.2));
   }
+
   const mfiRatio = mfiNeg > 0 ? mfiPos / mfiNeg : 1;
   const mfiVal = Math.round(100 - 100 / (1 + mfiRatio));
   const s11 = Math.max(-1.0, Math.min(1.0, (mfiVal - 50) / 50));
-
-  // 11. Relative Volume
-  const s12 = Math.min(4.0, Math.max(-1.0, (currentVol / (avgVol20 || 1)) - 1.0));
+  const s12 = Math.max(-1.0, Math.min(1.5, Math.tanh(((currentVol / (avgVol20 || 1)) - 1.0) * 0.5) * 1.5));
 
   const vector = [s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12];
 
@@ -518,8 +529,13 @@ export function runOriginalChronoFractalV5(
   const curPrice = curBar.close;
   const currentPrice = curPrice;
 
-  // Tính sẵn mảng ATR cục bộ O(N) đảm bảo tính bất biến quy mô (Scale-Invariance)
+  // Tính sẵn mảng ATR cục bộ O(N) & Xu hướng nội khung EMA20/EMA50 O(N)
   const atrArray = new Float64Array(n);
+  const intraTrendArray = new Float64Array(n);
+  let iEma20 = analysisBars[0].close;
+  let iEma50 = analysisBars[0].close;
+  const ik20 = 2 / 21;
+  const ik50 = 2 / 51;
   for (let i = 1; i < n; i++) {
     const start = Math.max(1, i - 13);
     let sumTr = 0;
@@ -535,9 +551,15 @@ export function runOriginalChronoFractalV5(
       count++;
     }
     atrArray[i] = count > 0 ? sumTr / count : 1;
+
+    const c = analysisBars[i].close;
+    iEma20 = c * ik20 + iEma20 * (1 - ik20);
+    iEma50 = c * ik50 + iEma50 * (1 - ik50);
+    intraTrendArray[i] = iEma50 > 0 ? ((iEma20 - iEma50) / iEma50) * 100 : 0;
   }
   atrArray[0] = atrArray[1] || 1;
   const atrNow = atrArray[curIdx];
+  const curIntraTrend = intraTrendArray[curIdx];
 
   // 1. Phân tích Thượng Tầng Hộp Đen: Wave Structure Pro & Tachyon DNA
   let tachyonTargetPrice: number | undefined;
@@ -638,6 +660,45 @@ export function runOriginalChronoFractalV5(
   }
   const isDegraded = ofCount < 20;
 
+  // Tiền tính toán trạng thái xu hướng Khung Lớn (HTF Regime) O(M) nếu có htfBars (0% lookahead)
+  const htfTimeline: Array<{ time: number; regime: number }> = [];
+  if (options.htfBars && options.htfBars.length >= 25) {
+    const hBars = options.htfBars;
+    let ema20 = hBars[0].close;
+    let ema50 = hBars[0].close;
+    const k20 = 2 / 21;
+    const k50 = 2 / 51;
+    let prevEma20 = ema20;
+    for (let h = 0; h < hBars.length; h++) {
+      const c = hBars[h].close;
+      prevEma20 = ema20;
+      ema20 = c * k20 + ema20 * (1 - k20);
+      ema50 = c * k50 + ema50 * (1 - k50);
+      const spreadPct = ema50 > 0 ? ((ema20 - ema50) / ema50) * 100 : 0;
+      const slopePct = prevEma20 > 0 ? ((ema20 - prevEma20) / prevEma20) * 100 : 0;
+      const regime = Math.max(-1, Math.min(1, spreadPct * 0.25 + slopePct * 0.8));
+      htfTimeline.push({ time: hBars[h].openTime, regime });
+    }
+  }
+
+  const getHtfRegimeAt = (ts: number): number => {
+    if (htfTimeline.length === 0) return 0;
+    let lo = 0;
+    let hi = htfTimeline.length - 1;
+    let ans = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (htfTimeline[mid].time <= ts) {
+        ans = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return ans >= 0 ? htfTimeline[ans].regime : 0;
+  };
+  const curHtfRegime = getHtfRegimeAt(curBar.openTime);
+
   // Tiền tính toán mảng vector một lượt O(N) triệt tiêu hoàn toàn rác bộ nhớ và độ trễ
   const precomputedVectors: Array<{ vector: number[]; meta: Record<string, any> }> = new Array(n);
   for (let i = searchStartIdx; i < n; i++) {
@@ -653,7 +714,7 @@ export function runOriginalChronoFractalV5(
     if (cosSim >= 0.58) {
       const histShape = analysisBars.slice(Math.max(0, i - 8), i + 1).map(b => b.close);
       const dtwSim = calculateFastDTW(curShape, histShape);
-      let sim = cosSim * 0.60 + dtwSim * 0.40;
+      let sim = cosSim * 0.50 + dtwSim * 0.50;
 
       // Đồng pha dòng tiền vi mô & vĩ mô
       const histMom = (histMeta.tachyonForce ?? 0) * 0.5 + Math.sign(histMeta.cvdSlope ?? 0) * 0.5;
@@ -773,14 +834,14 @@ export function runOriginalChronoFractalV5(
   if (filteredMatches.length > 0) {
     let bullScore = 0;
     filteredMatches.forEach(m => {
-      const w = Math.pow(m.similarity, 4);
-      if (m.actualReturnPct > 0.2) bullScore += w * (1 + momentumPrior * 0.85);
+      const w = Math.pow(m.similarity, 6);
+      if (m.actualReturnPct > 0.2) bullScore += w;
     });
 
     let bearScore = 0;
     filteredMatches.forEach(m => {
-      const w = Math.pow(m.similarity, 4);
-      if (m.actualReturnPct < -0.2) bearScore += w * (1 - momentumPrior * 0.85);
+      const w = Math.pow(m.similarity, 6);
+      if (m.actualReturnPct < -0.2) bearScore += w;
     });
 
     if (bullishMatches.length > 0 && bearishMatches.length > 0) {
@@ -792,9 +853,12 @@ export function runOriginalChronoFractalV5(
 
     const isBullDominant = bullScore >= bearScore;
 
-    const dominantMatches = isBullDominant
-      ? (bullishMatches.length > 0 ? bullishMatches : filteredMatches)
-      : (bearishMatches.length > 0 ? bearishMatches : filteredMatches);
+    // Khi đồng thuận chưa áp đảo (< 65%), trộn toàn bộ filteredMatches theo kernelPow để phản ánh kỳ vọng trung thực
+    const dominantMatches = consensusRatio >= 0.65
+      ? (isBullDominant
+        ? (bullishMatches.length > 0 ? bullishMatches : filteredMatches)
+        : (bearishMatches.length > 0 ? bearishMatches : filteredMatches))
+      : filteredMatches;
 
     const sweepMatches = filteredMatches.filter(m => 
       (isBullDominant && m.maxDrawdownPct < -1.5 && m.actualReturnPct > 0) ||
@@ -879,15 +943,15 @@ export function runOriginalChronoFractalV5(
 
         projected.push({
           openTime: curBar.openTime + (j + 1) * timeStep,
-          open: parseFloat(pOpen.toFixed(4)),
-          high: parseFloat(pHigh.toFixed(4)),
-          low: parseFloat(pLow.toFixed(4)),
-          close: parseFloat(pClose.toFixed(4)),
+          open: roundByPricePrecision(pOpen, curPrice),
+          high: roundByPricePrecision(pHigh, curPrice),
+          low: roundByPricePrecision(pLow, curPrice),
+          close: roundByPricePrecision(pClose, curPrice),
           volume: Math.round(wVol * 0.85),
           isProjected: true,
           scenarioId,
-          highBand: parseFloat(highBand.toFixed(4)),
-          lowBand: parseFloat(lowBand.toFixed(4))
+          highBand: roundByPricePrecision(highBand, curPrice),
+          lowBand: roundByPricePrecision(lowBand, curPrice)
         });
 
         prevClose = pClose;
@@ -964,11 +1028,11 @@ export function runOriginalChronoFractalV5(
     confidenceScore,
     isLowConfidence,
     safetyReason,
-    atrNow: parseFloat(atrNow.toFixed(4)),
+    atrNow: roundByPricePrecision(atrNow, currentPrice),
     currentPrice,
-    pocPrice: parseFloat(currentMeta.poc.toFixed(4)),
-    vahPrice: parseFloat(currentMeta.vah.toFixed(4)),
-    valPrice: parseFloat(currentMeta.val.toFixed(4)),
+    pocPrice: roundByPricePrecision(currentMeta.poc, currentPrice),
+    vahPrice: roundByPricePrecision(currentMeta.vah, currentPrice),
+    valPrice: roundByPricePrecision(currentMeta.val, currentPrice),
     tachyonForce: parseFloat(currentMeta.tachyonForce.toFixed(3)),
     cvdSlope: parseFloat(currentMeta.cvdSlope.toFixed(3)),
     smcStructure: currentMeta.smcStructure,
@@ -1010,8 +1074,9 @@ export function runQuantumKineticFractal30(
 ): ChronoAnalysisResult {
   const t0 = performance.now();
   const isFastAudit = Boolean(options.fastAuditMode);
+  const isDailyTf = options.timeframe === "1d";
   const futureK = options.futureBarsCount || 15;
-  const minThreshold = options.minSimilarityThreshold || (isFastAudit ? 0.65 : 0.68);
+  const minThreshold = options.minSimilarityThreshold || (isFastAudit ? 0.65 : (isDailyTf ? 0.70 : 0.68));
   const maxHistory = isFastAudit 
     ? Math.min(options.lookbackHistory || 250, 300) 
     : (options.lookbackHistory || (futureK === 30 ? 2500 : 2000));
@@ -1031,8 +1096,13 @@ export function runQuantumKineticFractal30(
   const curPrice = curBar.close;
   const currentPrice = curPrice;
 
-  // Tính sẵn mảng ATR cục bộ O(N) đảm bảo tính bất biến quy mô (Scale-Invariance)
+  // Tính sẵn mảng ATR cục bộ O(N) & Xu hướng nội khung EMA20/EMA50 O(N)
   const atrArray = new Float64Array(n);
+  const intraTrendArray = new Float64Array(n);
+  let iEma20 = analysisBars[0].close;
+  let iEma50 = analysisBars[0].close;
+  const ik20 = 2 / 21;
+  const ik50 = 2 / 51;
   for (let i = 1; i < n; i++) {
     const start = Math.max(1, i - 13);
     let sumTr = 0;
@@ -1048,9 +1118,15 @@ export function runQuantumKineticFractal30(
       count++;
     }
     atrArray[i] = count > 0 ? sumTr / count : 1;
+
+    const c = analysisBars[i].close;
+    iEma20 = c * ik20 + iEma20 * (1 - ik20);
+    iEma50 = c * ik50 + iEma50 * (1 - ik50);
+    intraTrendArray[i] = iEma50 > 0 ? ((iEma20 - iEma50) / iEma50) * 100 : 0;
   }
   atrArray[0] = atrArray[1] || 1;
   const atrNow = atrArray[curIdx];
+  const curIntraTrend = intraTrendArray[curIdx];
 
   // 1. Phân tích Thượng Tầng Hộp Đen (Wave Structure Pro & Tachyon DNA) tại thanh hiện tại
   let tachyonTargetPrice: number | undefined;
@@ -1070,9 +1146,10 @@ export function runQuantumKineticFractal30(
   // Khi ở chế độ Fast Audit (cuốn chiếu Walk-Forward từng nến), bỏ qua phân tích vĩ mô nặng nề để đạt tốc độ < 0.5ms
   if (!isFastAudit) {
     try {
-      const tachyon = calculateTachyonAnalytics(analysisBars, "1d", 21, 14);
+      const tf = options.timeframe || "1d";
+      const tachyon = calculateTachyonAnalytics(analysisBars, tf, 21, 14);
       if (tachyon) {
-        tachyonTargetPrice = parseFloat(tachyon.targetPrice.toFixed(2));
+        tachyonTargetPrice = roundByPricePrecision(tachyon.targetPrice, curPrice);
         tachyonTargetUpside = parseFloat(tachyon.targetUpside.toFixed(2));
         tachyonFlow1w = parseFloat(tachyon.flow1w.toFixed(2));
         smartMoneyInflow = parseFloat(tachyon.smartMoneyInflow.toFixed(2));
@@ -1110,8 +1187,8 @@ export function runQuantumKineticFractal30(
   // 2. Trích xuất Vector Trạng Thái Vi Cấu Trúc 12 Chiều
   const { vector: currentVector, meta: currentMeta } = extractMicrostructureVector(analysisBars, curIdx, atrNow);
 
-  // Lấy chuỗi giá đóng cửa 10 nến gần nhất hiện tại để chạy DTW
-  const curShape = analysisBars.slice(Math.max(0, curIdx - 9), curIdx + 1).map(b => b.close);
+  // Lấy chuỗi giá đóng cửa 16 nến gần nhất hiện tại để chạy DTW (bắt trọn nhịp sóng thay vì 10 nến nhiễu)
+  const curShape = analysisBars.slice(Math.max(0, curIdx - 15), curIdx + 1).map(b => b.close);
 
   // 3. Tính toán Động Lực Lượng Tử (Quantum Kinetic Bayesian Momentum)
   const tachyonNet = currentMeta.tachyonForce ?? 0;
@@ -1182,30 +1259,99 @@ export function runQuantumKineticFractal30(
   }
   const isDegraded = ofCount < 20;
 
-  // Tiền tính toán mảng vector một lượt O(N) triệt tiêu hoàn toàn rác bộ nhớ và độ trễ
-  const precomputedVectors: Array<{ vector: number[]; meta: Record<string, any> }> = new Array(n);
-  for (let i = searchStartIdx; i < n; i++) {
+  // Tiền tính toán trạng thái xu hướng Khung Lớn (HTF Regime) O(M) nếu có htfBars (0% lookahead)
+  const htfTimeline: Array<{ time: number; regime: number }> = [];
+  if (options.htfBars && options.htfBars.length >= 25) {
+    const hBars = options.htfBars;
+    let ema20 = hBars[0].close;
+    let ema50 = hBars[0].close;
+    const k20 = 2 / 21;
+    const k50 = 2 / 51;
+    let prevEma20 = ema20;
+    for (let h = 0; h < hBars.length; h++) {
+      const c = hBars[h].close;
+      prevEma20 = ema20;
+      ema20 = c * k20 + ema20 * (1 - k20);
+      ema50 = c * k50 + ema50 * (1 - k50);
+      const spreadPct = ema50 > 0 ? ((ema20 - ema50) / ema50) * 100 : 0;
+      const slopePct = prevEma20 > 0 ? ((ema20 - prevEma20) / prevEma20) * 100 : 0;
+      const regime = Math.max(-1, Math.min(1, spreadPct * 0.25 + slopePct * 0.8));
+      htfTimeline.push({ time: hBars[h].openTime, regime });
+    }
+  }
+
+  const getHtfRegimeAt = (ts: number): number => {
+    if (htfTimeline.length === 0) return 0;
+    let lo = 0;
+    let hi = htfTimeline.length - 1;
+    let ans = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (htfTimeline[mid].time <= ts) {
+        ans = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return ans >= 0 ? htfTimeline[ans].regime : 0;
+  };
+  const curHtfRegime = getHtfRegimeAt(curBar.openTime);
+
+  const curAtrPct = atrNow / (curPrice || 1);
+  const hasStrongIntraTrend = Math.abs(curIntraTrend) >= 0.8;
+
+  // Tiền tính toán mảng vector có lọc O(1) theo Volatility Regime & Intra-Timeframe Trend (tránh tính vector thừa)
+  const precomputedVectors: Array<{ vector: number[]; meta: Record<string, any> } | undefined> = new Array(n);
+  for (let i = searchStartIdx; i <= searchEndIdx; i++) {
     const histLocalAtr = atrArray[i] || atrNow;
+    const histAtrPct = histLocalAtr / (analysisBars[i].close || 1);
+    const atrPctRatio = curAtrPct > 0 ? histAtrPct / curAtrPct : 1;
+    if (atrPctRatio < 0.4 || atrPctRatio > 2.5) continue;
+    // Với khung Ngày (1D): khi xu hướng vĩ mô EMA20/EMA50 rõ rệt (|spread| >= 1.5%), không lấy mẫu ngược pha
+    if (isDailyTf && Math.abs(curIntraTrend) >= 1.5 && curIntraTrend * intraTrendArray[i] < 0) continue;
     precomputedVectors[i] = extractMicrostructureVector(analysisBars, i, histLocalAtr);
   }
 
   for (let i = searchStartIdx; i <= searchEndIdx; i++) {
+    const pre = precomputedVectors[i];
+    if (!pre) continue;
     const histLocalAtr = atrArray[i] || atrNow;
-    const { vector: histVec, meta: histMeta } = precomputedVectors[i];
+
+    // Cross-Timeframe HTF Regime Weighting: phạt nhẹ mẫu ngược pha khung lớn, thưởng mẫu đồng pha
+    let htfBonus = 1.0;
+    if (htfTimeline.length > 0 && Math.abs(curHtfRegime) >= 0.20) {
+      const histHtfRegime = getHtfRegimeAt(analysisBars[i].openTime);
+      if (curHtfRegime * histHtfRegime < -0.05) {
+        htfBonus = 0.90;
+      } else if (curHtfRegime * histHtfRegime > 0.05) {
+        htfBonus = 1.06;
+      }
+    }
+
+    const { vector: histVec, meta: histMeta } = pre;
     const cosSim = calculateWeightedCosineSimilarity(currentVector, histVec, isDegraded);
 
-    if (cosSim >= 0.60) {
-      const histShape = analysisBars.slice(Math.max(0, i - 9), i + 1).map(b => b.close);
-      const dtwSim = calculateFastDTW(curShape, histShape);
+    if (cosSim >= 0.62) {
+      const histShape = analysisBars.slice(Math.max(0, i - 15), i + 1).map(b => b.close);
+      const rawDtwSim = calculateFastDTW(curShape, histShape);
 
-      let sim = cosSim * 0.60 + dtwSim * 0.40;
+      // Volatility-Aware DTW: phạt nếu biên độ chuẩn hóa ATR của 16 nến quá khứ lệch xa hiện tại
+      const curAmp = (Math.max(...curShape) - Math.min(...curShape)) / (atrNow || 1);
+      const histAmp = (Math.max(...histShape) - Math.min(...histShape)) / (histLocalAtr || 1);
+      const maxAmp = Math.max(curAmp, histAmp, 1e-6);
+      const minAmp = Math.min(curAmp, histAmp);
+      const ampCompat = 0.55 + 0.45 * (minAmp / maxAmp);
+      const dtwSim = rawDtwSim * ampCompat;
+
+      let sim = (cosSim * 0.60 + dtwSim * 0.40) * htfBonus;
 
       // Đồng pha dòng tiền vi mô & vĩ mô
       const histMom = (histMeta.tachyonForce ?? 0) * 0.5 + Math.sign(histMeta.cvdSlope ?? 0) * 0.5;
       if (Math.sign(momentumPrior) !== 0 && Math.sign(histMom) === Math.sign(momentumPrior)) {
-        sim = Math.min(0.99, sim * 1.08);
+        sim = Math.min(0.99, sim * 1.05);
       } else if (Math.sign(momentumPrior) !== 0 && Math.sign(histMom) !== Math.sign(momentumPrior)) {
-        sim = sim * 0.92;
+        sim = sim * 0.95;
       }
 
       if (sim >= minThreshold) {
@@ -1253,9 +1399,10 @@ export function runQuantumKineticFractal30(
   // Khử Tự Tương Quan (Autocorrelation Suppression)
   candidates.sort((a, b) => b.similarity - a.similarity);
 
+  const autocorrGap = isDailyTf && n < 700 ? 7 : 14;
   const filteredMatches: typeof candidates = [];
   for (const cand of candidates) {
-    const isTooClose = filteredMatches.some(m => Math.abs(m.index - cand.index) < 14);
+    const isTooClose = filteredMatches.some(m => Math.abs(m.index - cand.index) < autocorrGap);
     if (!isTooClose) {
       filteredMatches.push(cand);
     }
@@ -1284,7 +1431,7 @@ export function runQuantumKineticFractal30(
   }
 
   const topSim = filteredMatches.length > 0 ? filteredMatches[0].similarity : 0;
-  const isLowConfidence = filteredMatches.length < 3 || topSim < 0.68 || (consensusRatio < 0.50 && topSim < 0.72);
+  let isLowConfidence = filteredMatches.length < 3 || topSim < 0.68 || consensusRatio < 0.58;
   const confidenceScore = Math.round(topSim * 100);
 
   let safetyReason: string | undefined = undefined;
@@ -1304,14 +1451,14 @@ export function runQuantumKineticFractal30(
   if (filteredMatches.length > 0) {
     let bullScore = 0;
     filteredMatches.forEach(m => {
-      const w = Math.pow(m.similarity, 4);
-      if (m.actualReturnPct > 0.2) bullScore += w * (1 + momentumPrior * 0.85);
+      const w = Math.pow(m.similarity, 6);
+      if (m.actualReturnPct > 0.2) bullScore += w;
     });
 
     let bearScore = 0;
     filteredMatches.forEach(m => {
-      const w = Math.pow(m.similarity, 4);
-      if (m.actualReturnPct < -0.2) bearScore += w * (1 - momentumPrior * 0.85);
+      const w = Math.pow(m.similarity, 6);
+      if (m.actualReturnPct < -0.2) bearScore += w;
     });
 
     if (bullishMatches.length > 0 && bearishMatches.length > 0) {
@@ -1323,9 +1470,12 @@ export function runQuantumKineticFractal30(
 
     const isBullDominant = bullScore >= bearScore;
 
-    const dominantMatches = isBullDominant
-      ? (bullishMatches.length > 0 ? bullishMatches : filteredMatches)
-      : (bearishMatches.length > 0 ? bearishMatches : filteredMatches);
+    // Khi đồng thuận chưa áp đảo (< 65%), trộn toàn bộ filteredMatches theo kernelPow để phản ánh kỳ vọng trung thực
+    const dominantMatches = consensusRatio >= 0.65
+      ? (isBullDominant
+        ? (bullishMatches.length > 0 ? bullishMatches : filteredMatches)
+        : (bearishMatches.length > 0 ? bearishMatches : filteredMatches))
+      : filteredMatches;
 
     const sweepMatches = filteredMatches.filter(m => 
       (isBullDominant && m.maxDrawdownPct < -1.5 && m.actualReturnPct > 0) ||
@@ -1389,25 +1539,21 @@ export function runQuantumKineticFractal30(
           wVol += (fBar.volume || 1000) * w;
         }
 
-        let blendedClose = curPrice * (1 + wDeltaClose);
-        if (!isCrypto && pool.length > 0) {
+        // Quỹ đạo 2 pha:
+        // - Pha 1 (j < 12): bám sát động lượng ngắn hạn (top-1 0.25 + ensemble 0.75)
+        // - Pha 2 (j >= 12): chuyển mượt về ensemble (0.88) + giảm chấn mở rộng quá mức
+        const phase2Blend = j < 12 ? 0.25 : Math.max(0.12, 0.25 - (j - 11) * 0.01);
+        const dampingStep = isDailyTf ? 0.004 : 0.012;
+        const damping = j < 12 ? 1.0 : 1 / (1 + dampingStep * (j - 11));
+        let blendedClose = curPrice * (1 + wDeltaClose * damping);
+        if (pool.length > 0) {
           const topM = pool[0];
           const topBase = analysisBars[topM.index].close;
           const exBar = topM.futureBars[j];
-          const exPrevBar = j > 0 ? topM.futureBars[j - 1] : { close: topBase };
-          const exStep = ((exBar.close - exPrevBar.close) / (exPrevBar.close || 1)) * topM.gamma;
-          const ensStep = j === 0 ? wDeltaClose : (wDeltaClose - (projected[j - 1].close - curPrice) / curPrice);
-          const hybridStep = ensStep * 0.70 + exStep * 0.30;
-          blendedClose = prevClose * (1 + hybridStep);
-        } else if (pool.length > 0) {
-          const topM = pool[0];
-          const topBase = analysisBars[topM.index].close;
-          const exBar = topM.futureBars[j];
-          const exPrevBar = j > 0 ? topM.futureBars[j - 1] : { close: topBase };
-          const exStep = ((exBar.close - exPrevBar.close) / (exPrevBar.close || 1)) * topM.gamma;
-          const ensStep = j === 0 ? wDeltaClose : (wDeltaClose - (projected[j - 1].close - curPrice) / curPrice);
-          const hybridStep = ensStep * 0.85 + exStep * 0.15;
-          blendedClose = prevClose * (1 + hybridStep);
+          const exCum = Math.max(-maxDeltaAllowed, Math.min(maxDeltaAllowed, ((exBar.close - topBase) / topBase) * topM.gamma));
+          const topWeight = !isCrypto ? Math.min(0.35, phase2Blend + 0.08) : phase2Blend;
+          const ensWeight = 1 - topWeight;
+          blendedClose = curPrice * (1 + (wDeltaClose * ensWeight + exCum * topWeight) * damping);
         }
 
         const pOpen = j === 0 ? curPrice : prevClose;
@@ -1416,21 +1562,22 @@ export function runQuantumKineticFractal30(
         const pLow = Math.min(pOpen, pClose, curPrice * (1 + wDeltaLow));
 
         // Nón biên độ không chắc chắn động mở rộng theo thời gian
-        const uncertaintySpread = atrNow * 0.35 * Math.sqrt(j + 1);
+        const coneCoeff = isDailyTf ? 0.48 : 0.35;
+        const uncertaintySpread = atrNow * coneCoeff * Math.sqrt(j + 1);
         const highBand = pHigh + uncertaintySpread;
         const lowBand = pLow - uncertaintySpread;
 
         projected.push({
           openTime: curBar.openTime + (j + 1) * timeStep,
-          open: parseFloat(pOpen.toFixed(4)),
-          high: parseFloat(pHigh.toFixed(4)),
-          low: parseFloat(pLow.toFixed(4)),
-          close: parseFloat(pClose.toFixed(4)),
+          open: roundByPricePrecision(pOpen, curPrice),
+          high: roundByPricePrecision(pHigh, curPrice),
+          low: roundByPricePrecision(pLow, curPrice),
+          close: roundByPricePrecision(pClose, curPrice),
           volume: Math.round(wVol * 0.85),
           isProjected: true,
           scenarioId,
-          highBand: parseFloat(highBand.toFixed(4)),
-          lowBand: parseFloat(lowBand.toFixed(4))
+          highBand: roundByPricePrecision(highBand, curPrice),
+          lowBand: roundByPricePrecision(lowBand, curPrice)
         });
 
         prevClose = pClose;
@@ -1457,7 +1604,7 @@ export function runQuantumKineticFractal30(
         : `Kịch Bản Chủ Đạo: Phân Phối Tiếp Diễn (${futureK} Nến)${sniperBadge}`,
       probability: domProb,
       color: isBullDominant ? "#00F2FE" : "#FF0844",
-      expectedReturnPct: parseFloat((domRes.avgReturn + smartBias * 0.8).toFixed(2)),
+      expectedReturnPct: parseFloat(domRes.avgReturn.toFixed(2)),
       bars: domRes.bars,
       description: convictionTier === "ROYAL_SNIPER"
         ? `ĐỘ HỘI TỤ ĐỈNH CAO: 3 trục sóng Wave Structure Pro (F13, B26, M144) đồng thuận ${isBullDominant ? 'Uptrend' : 'Downtrend'} tuyệt đối kết hợp hơn ${(consensusRatio * 100).toFixed(0)}% mẫu Ký ức Fractal đồng pha.`
@@ -1504,11 +1651,11 @@ export function runQuantumKineticFractal30(
     confidenceScore,
     isLowConfidence,
     safetyReason,
-    atrNow: parseFloat(atrNow.toFixed(4)),
+    atrNow: roundByPricePrecision(atrNow, currentPrice),
     currentPrice,
-    pocPrice: parseFloat(currentMeta.poc.toFixed(4)),
-    vahPrice: parseFloat(currentMeta.vah.toFixed(4)),
-    valPrice: parseFloat(currentMeta.val.toFixed(4)),
+    pocPrice: roundByPricePrecision(currentMeta.poc, currentPrice),
+    vahPrice: roundByPricePrecision(currentMeta.vah, currentPrice),
+    valPrice: roundByPricePrecision(currentMeta.val, currentPrice),
     tachyonForce: parseFloat(currentMeta.tachyonForce.toFixed(3)),
     cvdSlope: parseFloat(currentMeta.cvdSlope.toFixed(3)),
     smcStructure: currentMeta.smcStructure,
