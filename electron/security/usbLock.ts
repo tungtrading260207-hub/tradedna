@@ -87,7 +87,8 @@ export function detectAndVerifyUsbMode(): UsbVerificationResult {
 
   let manifest: UsbLockManifest;
   try {
-    manifest = JSON.parse(fs.readFileSync(lockPath, "utf8")) as UsbLockManifest;
+    const rawLock = fs.readFileSync(lockPath, "utf8").replace(/^\uFEFF/, "");
+    manifest = JSON.parse(rawLock) as UsbLockManifest;
     if (!manifest.pnpHardwareId || !manifest.signature) {
       return { isUsbMode: true, valid: false, reason: "Tệp khóa cứng usb-lock.json bị hỏng hoặc thiếu chữ ký." };
     }
