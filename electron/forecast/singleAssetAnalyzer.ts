@@ -146,15 +146,37 @@ function roundP(val: number, refPrice: number): number {
   return Number(val.toPrecision(5));
 }
 
-function quickBias(bars: RingBufferCandle[], thresholdPct: number): "LONG" | "SHORT" | "NEUTRAL" {
+function quickBias(
+  bars: RingBufferCandle[],
+  thresholdPct: number,
+  timeframe: "1d" | "1h" | "5m",
+  htfRaw?: RingBufferCandle[]
+): "LONG" | "SHORT" | "NEUTRAL" {
   if (bars.length < 120) return "NEUTRAL";
-  const res = runQuantumKineticFractal30(toKlines(bars), { futureBarsCount: 30, isCrypto: true, lookbackHistory: bars.length });
+  const htfBars = htfRaw && htfRaw.length >= 25 ? toKlines(htfRaw) : undefined;
+  const res = runQuantumKineticFractal30(toKlines(bars), {
+    futureBarsCount: 30,
+    isCrypto: true,
+    timeframe,
+    htfBars,
+    lookbackHistory: bars.length
+  });
   if (res.isLowConfidence) return "NEUTRAL";
   const dom = res.scenarios.find((s) => s.id === "DOMINANT") ?? res.scenarios[0];
   const ret = dom?.expectedReturnPct ?? 0;
   if (ret >= thresholdPct) return "LONG";
   if (ret <= -thresholdPct) return "SHORT";
   return "NEUTRAL";
+}
+
+function computeEmaLast(bars: Array<{ close: number }>, period: number): number | null {
+  if (!bars || bars.length < period) return null;
+  const k = 2 / (period + 1);
+  let ema = bars.slice(0, period).reduce((s, b) => s + b.close, 0) / period;
+  for (let i = period; i < bars.length; i++) {
+    ema = bars[i].close * k + ema * (1 - k);
+  }
+  return ema;
 }
 
 export function analyzeSingleAsset(params: {
@@ -379,9 +401,9 @@ export function analyzeSingleAsset(params: {
   const bullishVotes = verdicts.filter((v) => v.tone === "BULLISH").length;
   const bearishVotes = verdicts.filter((v) => v.tone === "BEARISH").length;
 
-  const d1Bias = params.d1Bars ? quickBias(params.d1Bars, 1.5) : "NEUTRAL";
-  const h1Bias = params.h1Bars ? quickBias(params.h1Bars, 1.2) : "NEUTRAL";
-  const m5Bias = params.m5Bars ? quickBias(params.m5Bars, 0.35) : "NEUTRAL";
+  const d1Bias = params.d1Bars ? quickBias(params.d1Bars, 1.5, "1d") : "NEUTRAL";
+  const h1Bias = params.h1Bars ? quickBias(params.h1Bars, 1.2, "1h", params.d1Bars) : "NEUTRAL";
+  const m5Bias = params.m5Bars ? quickBias(params.m5Bars, 0.35, "5m", params.h1Bars) : "NEUTRAL";
 
   let chiefDir: "LONG" | "SHORT" | "NEUTRAL" = "NEUTRAL";
   if (bullishVotes >= 3 && bearishVotes === 0) chiefDir = "LONG";
@@ -389,12 +411,46 @@ export function analyzeSingleAsset(params: {
   else if (bullishVotes >= 2 && bias1 === "LONG") chiefDir = "LONG";
   else if (bearishVotes >= 2 && bias1 === "SHORT") chiefDir = "SHORT";
 
+  const d1Ema20 = params.d1Bars ? computeEmaLast(params.d1Bars, 20) : null;
+  const d1LastClose = params.d1Bars && params.d1Bars.length > 0 ? params.d1Bars[params.d1Bars.length - 1].close : null;
+  const d1EmaTrend: "LONG" | "SHORT" | "NEUTRAL" =
+    d1Ema20 !== null && d1LastClose !== null
+      ? d1LastClose > d1Ema20
+        ? "LONG"
+        : d1LastClose < d1Ema20
+        ? "SHORT"
+        : "NEUTRAL"
+      : "NEUTRAL";
+
+  const consensusRatio = chrono?.consensusRatio;
+  const consensusPct = consensusRatio !== undefined ? Math.round(consensusRatio * 100) : null;
+  const consensusOk = consensusRatio === undefined || consensusRatio >= 0.72;
+  const d1EmaAligned = chiefDir === "NEUTRAL" || d1EmaTrend === "NEUTRAL" || d1EmaTrend === chiefDir;
+  const probOk = prob >= 75;
+  const tripleWaveAligned =
+    chiefDir === "LONG"
+      ? wave.isFastUp && wave.isBasisUp && wave.isMtfUp
+      : chiefDir === "SHORT"
+      ? !wave.isFastUp && !wave.isBasisUp && !wave.isMtfUp
+      : false;
+
+  const isSuperQualified =
+    chiefDir !== "NEUTRAL" && d1EmaAligned && tripleWaveAligned && (consensusRatio ?? 0) >= 0.75 && prob >= 78;
+  const isGoldenStep1 = chiefDir !== "NEUTRAL" && d1EmaAligned && consensusOk && probOk;
+
+  const step1FailReasons: string[] = [];
+  if (!d1EmaAligned) step1FailReasons.push(`Ngược EMA20 1D (1D đang ${d1EmaTrend})`);
+  if (!consensusOk && consensusPct !== null) step1FailReasons.push(`Đồng thuận Ký ức ${consensusPct}% < 72%`);
+  if (!probOk) step1FailReasons.push(`Xác suất ${prob}% < 75%`);
+
   const alignNote =
     chiefDir === "NEUTRAL"
       ? `Đa khung (1D: ${d1Bias}, 1H: ${h1Bias}, 5M: ${m5Bias}) đang phân hóa — ưu tiên quan sát.`
-      : d1Bias !== "NEUTRAL" && d1Bias !== chiefDir
-      ? `Lưu ý: Khung ${params.interval.toUpperCase()} thiên ${chiefDir}, nhưng xu hướng gốc 1D đang ${d1Bias} — chỉ đánh ngắn hoặc giảm khối lượng.`
-      : `Đa khung (1D: ${d1Bias}, 1H: ${h1Bias}, 5M: ${m5Bias}) đang hỗ trợ tốt cho kịch bản ${chiefDir}.`;
+      : isSuperQualified
+      ? `[SIÊU KÈO x1.5] Đạt chuẩn Bước 1 & TripleWave (Đồng thuận EMA20 1D, Ký ức ${consensusPct ?? prob}%, Xác suất ${prob}%).`
+      : isGoldenStep1
+      ? `[ĐẠT CHUẨN KÈO VÀNG BƯỚC 1] Đa khung (1D: ${d1Bias}, 1H: ${h1Bias}, 5M: ${m5Bias}) hỗ trợ tốt cho ${chiefDir}.`
+      : `[CHỈ THAM KHẢO ĐÁNH TAY] Kịch bản kỹ thuật thiên ${chiefDir}, nhưng chưa đạt chuẩn Kèo Vàng Auto (${step1FailReasons.join("; ")}).`;
 
   const atr = chrono?.atrNow || curPrice * 0.015;
   const side: "LONG" | "SHORT" = chiefDir === "SHORT" ? "SHORT" : "LONG";

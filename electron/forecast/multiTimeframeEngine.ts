@@ -55,6 +55,7 @@ export interface ForecastRankingItem {
   openInterestUsd: number | null;
   takerBuyPct1h: number | null;
   rsVsBtc24h: number;
+  isSuper?: boolean;
   smartBias?: number;
   pocPrice?: number;
   updatedAt: number;
@@ -66,6 +67,7 @@ export interface ForecastSnapshot {
   waitingPullbackCount: number;
   sTierCount: number;
   marketRegimeBlocked?: boolean;
+  btcSideway?: boolean;
   items: ForecastRankingItem[];
   evaluatedAt: number;
 }
@@ -123,6 +125,8 @@ interface CachedTfAnalysis {
   convictionTier?: "ROYAL_SNIPER" | "HIGH_CONVICTION" | "STANDARD";
   isTripleWaveAligned?: boolean;
   isLowConfidence?: boolean;
+  consensusRatio?: number;
+  ema20Trend?: "LONG" | "SHORT" | "NEUTRAL";
   smartBias?: number;
   rVol1h?: number;
   whaleTrapSignal?: "LONG" | "SHORT" | null;
@@ -382,6 +386,7 @@ export class MultiTimeframeForecastEngine {
       waitingPullbackCount: results.filter((r) => r.triggerState === "WAITING_PULLBACK").length,
       sTierCount: results.filter((r) => r.tier === "S-TIER").length,
       marketRegimeBlocked,
+      btcSideway: btcEfficiency24h !== null && btcEfficiency24h < 0.15,
       items: results,
       evaluatedAt: now,
     };
@@ -556,6 +561,14 @@ export class MultiTimeframeForecastEngine {
       recentSweepDirs = stopHunt.recentSweepDirs;
     }
 
+    let ema20Trend: "LONG" | "SHORT" | "NEUTRAL" = "NEUTRAL";
+    if (interval === "1d" && bars.length >= 20) {
+      const k = 2 / 21;
+      let ema = bars[0].close;
+      for (let i = 1; i < bars.length; i++) ema = bars[i].close * k + ema * (1 - k);
+      ema20Trend = bars[bars.length - 1].close >= ema ? "LONG" : "SHORT";
+    }
+
     const result: CachedTfAnalysis = {
       lastBarOpenTime: latest.openTime,
       computedAt: now,
@@ -565,6 +578,8 @@ export class MultiTimeframeForecastEngine {
       convictionTier: analysis.convictionTier,
       isTripleWaveAligned: analysis.isTripleWaveAligned,
       isLowConfidence: analysis.isLowConfidence,
+      consensusRatio: analysis.consensusRatio,
+      ema20Trend,
       smartBias: analysis.smartBias ?? 0,
       rVol1h,
       whaleTrapSignal,
@@ -782,22 +797,32 @@ export class MultiTimeframeForecastEngine {
       }
     }
 
+    const isSuper =
+      direction !== "NEUTRAL" &&
+      Boolean(ana1h.isTripleWaveAligned) &&
+      (ana1h.consensusRatio ?? 0) >= 0.75 &&
+      ana1h.summary.probability >= 78;
+
     const finalScore = Math.max(0, Math.min(100, Math.round(score)));
     const tier: SignalTier =
-      finalScore >= 80 ? "S-TIER" : finalScore >= 68 ? "A-TIER" : finalScore >= 52 ? "WATCH" : "AVOID";
+      isSuper || finalScore >= 80 ? "S-TIER" : finalScore >= 68 ? "A-TIER" : finalScore >= 52 ? "WATCH" : "AVOID";
 
-    // MÁY TRẠNG THÁI THỜI ĐIỂM VÀNG — PHÂN TẦNG 5 KÊNH ĐỘC LẬP:
-    // Kênh 1: WHALE_TRAP (Tachyon bẫy cá mập / Phân kỳ CVD)
-    // Kênh 2: SWEEP_REVERSAL (Vừa quét xong tường Liq Pivot 1H + CVD đồng thuận)
-    // Kênh 3: RS_BREAKOUT (Tách đàn RS >= 2.5% + R-Vol >= 1.25x + CVD đồng thuận)
-    // Kênh 4: SECTOR_POC (Ngành dẫn sóng + giá hồi sát vùng cân bằng POC <= 1.5%)
-    // Kênh 5: TREND (Đồng pha 1D + 1H + CVD không phản mạnh)
+    const is1dEmaAligned =
+      direction === "NEUTRAL" ||
+      !ana1d.ema20Trend ||
+      ana1d.ema20Trend === "NEUTRAL" ||
+      ana1d.ema20Trend === direction;
+    const consensusOk = ana1h.consensusRatio === undefined || ana1h.consensusRatio >= 0.72;
+    const probReq = Math.max(config.minForecastProbability, 72);
+
     let triggerState: EntryTriggerState = "WATCHING";
     let triggerReason = "Chờ hội tụ đủ điều kiện đa khung";
 
     const meets1H =
       direction !== "NEUTRAL" &&
-      ana1h.summary.probability >= config.minForecastProbability &&
+      is1dEmaAligned &&
+      consensusOk &&
+      ana1h.summary.probability >= probReq &&
       rr >= config.minRiskRewardRatio;
 
     const pastTp1 = isLong ? curPrice >= tp1 : curPrice <= tp1;
@@ -894,6 +919,7 @@ export class MultiTimeframeForecastEngine {
       fundingRatePct: asset.fundingRatePct,
       openInterestUsd: asset.openInterestUsd,
       takerBuyPct1h: asset.takerBuyPct1h,
+      isSuper,
       rsVsBtc24h: asset.rsVsBtc24h,
       smartBias: Math.round(smartBias * 1000) / 1000,
       pocPrice: ana1h.pocPrice > 0 ? smartRound(ana1h.pocPrice, curPrice) : 0,

@@ -3,6 +3,32 @@ import { computeCVDHistorical, detectTrueCvdDivergences } from "./superIndicator
 import { calculateTachyonAnalytics } from "./tachyon";
 import { computeWaveStructurePro } from "./wave-structure";
 
+/**
+ * Tính Volume trung bình cửa sổ ngắn tại vị trí idx để quy đổi tỷ lệ thanh khoản.
+ */
+function computeAvgVolAt(bars: Kline[], idx: number, windowSize = 20): number {
+  const start = Math.max(0, idx - windowSize + 1);
+  let sum = 0;
+  let cnt = 0;
+  for (let i = start; i <= idx; i++) {
+    const v = bars[i]?.volume || 0;
+    if (v > 0) {
+      sum += v;
+      cnt++;
+    }
+  }
+  return cnt > 0 ? sum / cnt : 0;
+}
+
+function computeVolScales(bars: Kline[], curIdx: number, pool: Array<{ index: number }>): number[] {
+  const avgVolNow = computeAvgVolAt(bars, curIdx, 20);
+  return pool.map((m) => {
+    const avgVolPast = computeAvgVolAt(bars, m.index, 20);
+    const ratio = avgVolPast > 0 && avgVolNow > 0 ? avgVolNow / avgVolPast : 1;
+    return Math.max(0.25, Math.min(4.0, ratio));
+  });
+}
+
 export interface ProjectedKline extends Kline {
   isProjected: boolean;
   scenarioId: "DOMINANT" | "SWEEP" | "BREAKDOWN";
@@ -912,6 +938,7 @@ export function runOriginalChronoFractalV5(
         sumW += w;
         return w;
       });
+      const volScales = computeVolScales(analysisBars, curIdx, pool);
 
       let prevClose = curPrice;
       const projected: ProjectedKline[] = [];
@@ -946,7 +973,7 @@ export function runOriginalChronoFractalV5(
           wDeltaHigh += dHigh * w;
           wDeltaLow += dLow * w;
           wDeltaOpen += dOpen * w;
-          wVol += (fBar.volume || 1000) * w;
+          wVol += (fBar.volume || 1000) * volScales[k] * w;
         }
 
         let blendedClose = curPrice * (1 + wDeltaClose);
@@ -1557,6 +1584,7 @@ export function runQuantumKineticFractal30(
         sumW += w;
         return w;
       });
+      const volScales = computeVolScales(analysisBars, curIdx, pool);
 
       let prevClose = curPrice;
       const projected: ProjectedKline[] = [];
@@ -1592,7 +1620,7 @@ export function runQuantumKineticFractal30(
           wDeltaHigh += dHigh * w;
           wDeltaLow += dLow * w;
           wDeltaOpen += dOpen * w;
-          wVol += (fBar.volume || 1000) * w;
+          wVol += (fBar.volume || 1000) * volScales[k] * w;
         }
 
         // Quỹ đạo 2 pha:

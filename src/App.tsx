@@ -169,6 +169,7 @@ interface ForecastRankingItem {
   sector: string;
   tier: "S-TIER" | "A-TIER" | "WATCH" | "AVOID";
   score: number;
+  isSuper?: boolean;
   direction: "LONG" | "SHORT" | "NEUTRAL";
   triggerState: "GOLDEN_TRIGGER" | "WAITING_PULLBACK" | "CHASE_BLOCKED" | "WATCHING";
   triggerReason: string;
@@ -200,6 +201,7 @@ interface ForecastSnapshot {
   waitingPullbackCount: number;
   sTierCount: number;
   marketRegimeBlocked?: boolean;
+  btcSideway?: boolean;
   items: ForecastRankingItem[];
   evaluatedAt: number;
 }
@@ -684,24 +686,46 @@ export default function App() {
     setNotice({ type: "ok", text: `Đã đặt lại số dư ví PAPER về $${val.toLocaleString("en-US")} USDT.` });
   };
 
+  const [togglingAuto, setTogglingAuto] = useState(false);
+
   const handleToggleAutoTrade = async () => {
-    if (!window.desktopApi || !config) return;
+    if (!window.desktopApi || !config || togglingAuto) return;
     const nextVal = !config.autoTradeEnabled;
-    const saved = await window.desktopApi.saveConfig({ autoTradeEnabled: nextVal });
-    setConfig(saved);
-    setDraftConfig(saved);
-    setNotice({
-      type: "ok",
-      text: nextVal
-        ? "Đã BẬT chế độ Tự động hoàn toàn (Full-Auto) cho các kèo S-TIER / A-TIER."
-        : "Đã chuyển về chế độ Bán tự động (Semi-Auto 1-Click).",
-    });
-    void refreshAll();
+    setTogglingAuto(true);
+    try {
+      const saved = await window.desktopApi.saveConfig({ autoTradeEnabled: nextVal });
+      if (saved) {
+        setConfig(saved);
+        setDraftConfig(saved);
+      }
+      if (nextVal && executionSnap?.killSwitchActive) {
+        setNotice({
+          type: "err",
+          text: `Đã BẬT Full-Auto, nhưng Kill-Switch đang khóa mở lệnh mới (Drawdown ngày ${executionSnap.dailyDrawdownPct}% / ${saved?.dailyMaxDrawdownPct ?? config.dailyMaxDrawdownPct}%).`,
+        });
+      } else {
+        setNotice({
+          type: "ok",
+          text: nextVal
+            ? "Đã BẬT chế độ Tự động hoàn toàn (Full-Auto) cho các kèo S-TIER / A-TIER."
+            : "Đã chuyển về chế độ Bán tự động (Semi-Auto 1-Click).",
+        });
+      }
+      void refreshAll();
+    } catch (err) {
+      setNotice({
+        type: "err",
+        text: err instanceof Error ? `Không thể đổi chế độ Auto: ${err.message}` : "Không thể đổi chế độ Auto, vui lòng thử lại.",
+      });
+    } finally {
+      setTogglingAuto(false);
+    }
   };
 
   const forecastAiVerdict = useMemo(() => {
     if (!chartBundle) return null;
     const fcItem = forecast?.items.find((i) => i.symbol === chartBundle.symbol);
+    const mktItem = market?.filterResult?.cleanAssets.find((a) => a.symbol === chartBundle.symbol);
     const liveP = livePrices[chartBundle.symbol]?.p ?? chartBundle.lastPrice;
     return evaluateLocalAiMatrix({
       symbol: chartBundle.symbol,
@@ -715,16 +739,18 @@ export default function App() {
       tf1d: fcItem?.tf1d ?? chartBundle.timeframes.d1.summary,
       tf1h: fcItem?.tf1h ?? chartBundle.timeframes.h1.summary,
       tf5m: fcItem?.tf5m ?? chartBundle.timeframes.m5.summary,
-      fundingRatePct: fcItem?.fundingRatePct,
-      takerBuyPct1h: fcItem?.takerBuyPct1h,
-      rsVsBtc24h: fcItem?.rsVsBtc24h,
+      fundingRatePct: fcItem?.fundingRatePct ?? mktItem?.fundingRatePct,
+      openInterestUsd: fcItem?.openInterestUsd ?? mktItem?.openInterestUsd,
+      takerBuyPct1h: fcItem?.takerBuyPct1h ?? mktItem?.takerBuyPct1h,
+      rsVsBtc24h: fcItem?.rsVsBtc24h ?? mktItem?.rsVsBtc24h,
     });
-  }, [chartBundle, forecast, livePrices]);
+  }, [chartBundle, forecast, market, livePrices]);
 
   const orderAiVerdict = useMemo(() => {
     if (!orderChartBundle) return null;
     const ord = executionSnap?.openOrders.find((o) => o.symbol === orderChartBundle.symbol);
     const fcItem = forecast?.items.find((i) => i.symbol === orderChartBundle.symbol);
+    const mktItem = market?.filterResult?.cleanAssets.find((a) => a.symbol === orderChartBundle.symbol);
     const liveP = livePrices[orderChartBundle.symbol]?.p ?? orderChartBundle.lastPrice;
     return evaluateLocalAiMatrix({
       symbol: orderChartBundle.symbol,
@@ -733,9 +759,10 @@ export default function App() {
       tf1d: fcItem?.tf1d ?? orderChartBundle.timeframes.d1.summary,
       tf1h: fcItem?.tf1h ?? orderChartBundle.timeframes.h1.summary,
       tf5m: fcItem?.tf5m ?? orderChartBundle.timeframes.m5.summary,
-      fundingRatePct: fcItem?.fundingRatePct,
-      takerBuyPct1h: fcItem?.takerBuyPct1h,
-      rsVsBtc24h: fcItem?.rsVsBtc24h,
+      fundingRatePct: fcItem?.fundingRatePct ?? mktItem?.fundingRatePct,
+      openInterestUsd: fcItem?.openInterestUsd ?? mktItem?.openInterestUsd,
+      takerBuyPct1h: fcItem?.takerBuyPct1h ?? mktItem?.takerBuyPct1h,
+      rsVsBtc24h: fcItem?.rsVsBtc24h ?? mktItem?.rsVsBtc24h,
       activeOrder: ord
         ? {
             side: ord.side,
@@ -840,14 +867,15 @@ export default function App() {
             </span>
             <button
               onClick={() => void handleToggleAutoTrade()}
+              disabled={togglingAuto}
               title="Bấm để bật/tắt Tự động vào lệnh (Full-Auto)"
-              className={`rounded border px-2.5 py-0.5 text-[11px] font-bold bg-transparent transition ${
+              className={`rounded border px-2.5 py-0.5 text-[11px] font-bold bg-transparent transition disabled:opacity-60 ${
                 config?.autoTradeEnabled
                   ? "border-emerald-500/60 text-emerald-400 hover:border-emerald-400"
                   : "border-amber-500/40 text-amber-400 hover:border-amber-400"
               }`}
             >
-              {config?.autoTradeEnabled ? "● FULL-AUTO ĐANG BẬT" : "○ SEMI-AUTO (BẤM BẬT AUTO)"}
+              {togglingAuto ? "ĐANG LƯU..." : config?.autoTradeEnabled ? "● FULL-AUTO ĐANG BẬT" : "○ SEMI-AUTO (BẤM BẬT AUTO)"}
             </button>
           </div>
 
@@ -1050,11 +1078,17 @@ export default function App() {
                       <span className="text-muted-foreground">Lá chắn Thị trường (Regime Shield)</span>
                       <span
                         className={`font-semibold ${
-                          forecast?.marketRegimeBlocked ? "text-amber-400" : "text-emerald-400"
+                          forecast?.marketRegimeBlocked
+                            ? "text-rose-400"
+                            : forecast?.btcSideway
+                            ? "text-amber-400"
+                            : "text-emerald-400"
                         }`}
                       >
                         {forecast?.marketRegimeBlocked
-                          ? "ĐANG KHÓA (Đi ngang/Nhiễu)"
+                          ? "ĐANG KHÓA TOÀN SÀN (Nhiễu cực đoan)"
+                          : forecast?.btcSideway
+                          ? "KHÓA LINH HOẠT K3 (Mở Siêu Kèo & Tách đàn ≥ 2.5%)"
                           : "BÌNH THƯỜNG (Cho phép Auto)"}
                       </span>
                     </div>
@@ -1301,7 +1335,7 @@ export default function App() {
                         executionMode: "PAPER",
                         autoTradeEnabled: false,
                         minQuoteVolume24hUsdt: 15_000_000,
-                        minForecastProbability: 65,
+                        minForecastProbability: 75,
                         minRiskRewardRatio: 1.5,
                         maxEntryDriftPct: 1.2,
                         maxRiskCapitalUsdt: 0,
@@ -2082,6 +2116,11 @@ export default function App() {
                                   >
                                     {it.symbol}
                                   </button>
+                                  {it.isSuper && (
+                                    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-300 border border-amber-500/40">
+                                      SIÊU KÈO x1.5
+                                    </span>
+                                  )}
                                   {isRunning && (
                                     <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
                                       ĐANG CHẠY
@@ -2412,11 +2451,12 @@ export default function App() {
                     <span>Vị thế & Winrate</span>
                     <button
                       onClick={() => void handleToggleAutoTrade()}
-                      className={`text-[10px] font-bold ${
+                      disabled={togglingAuto}
+                      className={`text-[10px] font-bold disabled:opacity-60 ${
                         config?.autoTradeEnabled ? "text-emerald-400" : "text-amber-400"
                       }`}
                     >
-                      {config?.autoTradeEnabled ? "AUTO: ON" : "AUTO: OFF"}
+                      {togglingAuto ? "..." : config?.autoTradeEnabled ? "AUTO: ON" : "AUTO: OFF"}
                     </button>
                   </div>
                   <div className="mt-1 text-xl font-bold text-sky-400">

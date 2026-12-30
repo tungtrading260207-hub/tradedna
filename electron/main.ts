@@ -53,7 +53,7 @@ function requestWorker<T>(outbound: { type: string; [key: string]: unknown }, ex
       const idx = queue.indexOf(wrappedResolve);
       if (idx !== -1) queue.splice(idx, 1);
       reject(new Error(`Timeout chờ phản hồi từ worker (${expectedResponseType}).`));
-    }, 5000);
+    }, 15000);
 
     const wrappedResolve = (val: unknown) => {
       clearTimeout(timer);

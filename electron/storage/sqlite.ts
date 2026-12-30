@@ -22,7 +22,7 @@ export const DEFAULT_ENGINE_CONFIG: RiskAndEngineConfig = {
   executionMode: "PAPER",
   autoTradeEnabled: false,
   minQuoteVolume24hUsdt: 15_000_000,
-  minForecastProbability: 65,
+  minForecastProbability: 75,
   minRiskRewardRatio: 1.5,
   maxEntryDriftPct: 1.2,
   maxRiskCapitalUsdt: 0,
@@ -194,7 +194,12 @@ export class LocalDatabase {
     }
     try {
       const parsed = JSON.parse(row.value) as Partial<RiskAndEngineConfig>;
-      return { ...DEFAULT_ENGINE_CONFIG, ...parsed };
+      const merged = { ...DEFAULT_ENGINE_CONFIG, ...parsed };
+      if (parsed.minForecastProbability === 65) {
+        merged.minForecastProbability = 75;
+        this.saveConfig({ minForecastProbability: 75 });
+      }
+      return merged;
     } catch {
       return { ...DEFAULT_ENGINE_CONFIG };
     }

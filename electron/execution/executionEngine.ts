@@ -45,6 +45,7 @@ export interface PlaceOrderInput {
   orderType: "MARKET" | "LIMIT";
   customQty?: number;
   isManualTerminal?: boolean;
+  isSuper?: boolean;
   reason?: string;
 }
 
@@ -579,6 +580,16 @@ export class ExecutionEngine {
   private async placeOrderInternal(input: PlaceOrderInput, config: RiskAndEngineConfig): Promise<OrderRecord> {
     const snap = this.getSnapshot(config);
 
+    // 0. Nếu đang chạy LIVE Testnet và đã tải được danh sách symbol Testnet -> chặn sớm mã không được Testnet hỗ trợ (-1121)
+    if (
+      config.executionMode === "LIVE" &&
+      this.credentials?.testnet &&
+      Object.keys(this.lotLimitsCache).length > 0 &&
+      !this.lotLimitsCache[input.symbol]
+    ) {
+      throw new Error(`Mã ${input.symbol} không được hỗ trợ trên Binance Futures Testnet (Demo).`);
+    }
+
     // 1. Lá chắn Kill-Switch lỗ ngày
     if (snap.killSwitchActive) {
       throw new Error(
@@ -609,7 +620,8 @@ export class ExecutionEngine {
       if (co.pnl <= 0) lossStreak++;
       else break;
     }
-    const effectiveRiskPct = lossStreak >= 3 ? config.riskPct * 0.5 : config.riskPct;
+    const baseRiskPct = input.isSuper ? Math.min(5, config.riskPct * 1.5) : config.riskPct;
+    const effectiveRiskPct = lossStreak >= 3 ? baseRiskPct * 0.5 : baseRiskPct;
     const riskUsd = snap.effectiveRiskCapitalUsdt * (effectiveRiskPct / 100);
     if (input.entryPrice <= 0) {
       throw new Error("Giá vào lệnh không hợp lệ.");
@@ -1134,6 +1146,17 @@ export class ExecutionEngine {
           continue;
         }
 
+        // Kịch bản 1B: Đang âm >= 0.45R mà 1H rớt về NEUTRAL (mất đồng thuận) KÈM 5M gãy ngược -> Cắt lỗ sớm tránh gồng tới SL -1R
+        if (rMultiple <= -0.45 && fc.direction === "NEUTRAL" && isOpposite5m) {
+          await this.closeOrCancelOrder(
+            order.clientOrderId,
+            curPrice,
+            "FORECAST_EARLY_CUT_EXIT (Cắt lỗ sớm -0.45R do 1H mất đồng thuận & 5M gãy ngược)",
+            config
+          );
+          continue;
+        }
+
         // Kịch bản 2: Dự phóng đi ngang / hết sóng (NEUTRAL) -> Chỉ chốt lời khi đã đạt biên lãi thực >= 0.35R
         if (rMultiple >= 0.35 && is1hFlatOrExhausted) {
           await this.closeOrCancelOrder(
@@ -1147,19 +1170,17 @@ export class ExecutionEngine {
       }
     }
 
-    // 2. Chế độ Tự động hoàn toàn (Full-Auto) — Cách ly tuyệt đối PAPER/LIVE, Chống dồn ngành (Max 1/ngành), Cooldown 6h sau lệnh lỗ & Regime Shield
+    // 2. Chế độ Tự động hoàn toàn (Full-Auto) — Cách ly tuyệt đối PAPER/LIVE, Chống dồn ngành (Max 1/ngành), Cooldown 6h sau lệnh lỗ & Regime Shield thông minh
     if (config.autoTradeEnabled && forecast) {
       const nowMs = Date.now();
-      if (forecast.marketRegimeBlocked) {
-        if (nowMs - this.lastRegimeLogAt >= 15 * 60_000) {
-          this.lastRegimeLogAt = nowMs;
-          this.db.appendLog(
-            "WARN",
-            "execution",
-            `[${config.executionMode}] Lá chắn Regime Shield đang tạm khóa Full-Auto do thị trường đi ngang/nhiễu (BTC Efficiency thấp hoặc >75% mã NEUTRAL).`
-          );
-        }
-        return this.getSnapshot(config);
+      const btcSideway = Boolean(forecast.btcSideway || forecast.marketRegimeBlocked);
+      if (btcSideway && nowMs - this.lastRegimeLogAt >= 15 * 60_000) {
+        this.lastRegimeLogAt = nowMs;
+        this.db.appendLog(
+          "INFO",
+          "execution",
+          `[${config.executionMode}] Khóa linh hoạt K3: BTC đi ngang — chỉ đánh Siêu Kèo (S-TIER) hoặc Tách đàn |RS| >= 2.5%.`
+        );
       }
 
       const recentAll = this.db.getOrders(100).filter((o) => o.mode === config.executionMode);
@@ -1178,6 +1199,18 @@ export class ExecutionEngine {
         if (item.triggerState !== "GOLDEN_TRIGGER") continue;
         if (item.tier !== "S-TIER" && item.tier !== "A-TIER") continue;
         if (item.direction === "NEUTRAL") continue;
+        // Khóa linh hoạt K3: khi BTC đi ngang, chỉ giữ Siêu Kèo hoặc kèo tách đàn mạnh |RS vs BTC| >= 2.5%
+        if (btcSideway && !item.isSuper && Math.abs(item.rsVsBtc24h) < 2.5) {
+          continue;
+        }
+        if (
+          config.executionMode === "LIVE" &&
+          this.credentials?.testnet &&
+          Object.keys(this.lotLimitsCache).length > 0 &&
+          !this.lotLimitsCache[item.symbol]
+        ) {
+          continue;
+        }
 
         // Chống dồn 100% lệnh về một hướng
         if (item.direction === "LONG" && activeLongs >= maxPerDirection) continue;
@@ -1217,7 +1250,8 @@ export class ExecutionEngine {
               tp1Price: item.takeProfit1,
               leverage: item.optimalLeverage,
               orderType: "MARKET",
-              reason: `Full-Auto (${item.tier} ${item.score}đ)`,
+              isSuper: Boolean(item.isSuper),
+              reason: `Full-Auto (${item.tier} ${item.score}đ${item.isSuper ? " · Siêu Kèo" : ""})`,
             },
             config
           );

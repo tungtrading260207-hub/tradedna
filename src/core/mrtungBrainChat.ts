@@ -193,11 +193,11 @@ const GLOSSARY_ENTRIES: GlossaryEntry[] = [
     usage: "Full-Auto chỉ tự vào lệnh khi đạt GOLDEN_TRIGGER hạng S-TIER hoặc A-TIER.",
   },
   {
-    keys: ["regime shield", "regime"],
-    term: "Regime Shield (Lá chắn Chế độ Thị trường)",
+    keys: ["regime shield", "regime", "k3", "khoa linh hoat"],
+    term: "Regime Shield (Lá chắn Chế độ Thị trường K3)",
     category: "Chỉ báo & Dự phóng",
-    meaning: "Bộ lọc phát hiện thị trường toàn sàn đang đi ngang nhiễu loạn (BTC không có xu hướng rõ hoặc >75% mã NEUTRAL).",
-    usage: "Khi bật Regime Shield, Full-Auto chủ động đứng ngoài để bảo vệ tiền mặt, tránh bị quét SL hai đầu.",
+    meaning: "Bộ lọc K3 phân tầng: khi BTC đi ngang (hiệu suất < 0.15) chỉ khóa mã thường chạy theo BTC, vẫn mở cửa cho Siêu Kèo (x1.5 vốn) và mã tách đàn mạnh (|RS vs BTC| >= 2.5%). Chỉ khóa toàn sàn khi >75% mã nhiễu cực đoan.",
+    usage: "Giúp bảo vệ vốn khi thị trường sideway mà không bỏ lỡ các Siêu Kèo hoặc mã tách đàn chạy riêng.",
   },
   {
     keys: ["funding", "funding rate", "short squeeze", "bull trap", "bear trap"],
@@ -340,11 +340,11 @@ const GLOSSARY_ENTRIES: GlossaryEntry[] = [
     usage: "Đảm bảo App và sàn Binance luôn khớp nhau tuyệt đối kể cả khi tắt app đột ngột hoặc mất điện.",
   },
   {
-    keys: ["forecast_flip_exit", "forecast_flat_profit_exit", "thoat som", "het song"],
-    term: "FORECAST_FLIP_EXIT & FORECAST_FLAT_PROFIT_EXIT",
+    keys: ["forecast_flip_exit", "forecast_flat_profit_exit", "earlycut", "thoat som", "het song", "q8"],
+    term: "FORECAST_FLIP_EXIT & FORECAST_FLAT_PROFIT_EXIT (Chuẩn Q8)",
     category: "Vận hành Hệ thống",
-    meaning: "Lý do đóng lệnh sớm thông minh: FLIP_EXIT khi dự phóng đa khung đảo chiều ngược pha liên tiếp; FLAT_PROFIT_EXIT khi lệnh đã lãi >= 0.35R và dự phóng báo hết sóng đi ngang.",
-    usage: "Giúp bảo toàn lợi nhuận hoặc cắt lỗ sớm trước khi giá quay ngược cắn tới SL cứng.",
+    meaning: "Cơ chế quản trị lệnh Q8: FLAT_PROFIT_EXIT chốt bảo toàn lãi khi đạt >= 0.35R và dự phóng đi ngang hết sóng; FLIP_EXIT / EarlyCut (-0.45R) cắt sớm trước khi chạm SL cứng nếu dự phóng đảo chiều ngược pha liên tiếp.",
+    usage: "Bảo toàn lợi nhuận tới TP3, nâng tỷ lệ vốn 1.5x cho Siêu Kèo và giảm thiểu tổn thất khi thị trường gãy cấu trúc.",
   },
   {
     keys: ["circuit breaker", "cau dao", "system tray", "khay he thong", "uptime"],
@@ -383,7 +383,7 @@ function buildLiveDiagnosticSummary(ctx: BrainFullContext): string {
   }
   if (ex.autoTradeEnabled && !ex.killSwitchActive && goldenCount > 0 && ex.openOrders.length === 0) {
     issues.push(
-      `🟠 Đang bật **${ex.mode} Full-Auto**, có **${goldenCount} Kèo Vàng** nhưng chưa có lệnh mở — khả năng do: \`Regime Shield\` đi ngang, Cooldown 6h sau lệnh lỗ, \`Entry Drift\`, hoặc vướng \`maxQty\`/API sàn (xem Nhật ký tại Trung tâm Điều khiển).`
+      `🟠 Đang bật **${ex.mode} Full-Auto**, có **${goldenCount} Kèo Vàng** nhưng chưa có lệnh mở — khả năng do: \`Regime Shield\` (K3 khóa mã thường khi BTC đi ngang, chỉ mở Siêu Kèo/tách đàn >= 2.5%), Cooldown 6h sau lệnh lỗ, \`Entry Drift\`, hoặc vướng \`maxQty\`/API sàn (xem Nhật ký tại Trung tâm Điều khiển).`
     );
   }
   const header = `• **Chẩn đoán trực tiếp máy anh:** Chế độ **\`${ex.mode}\`** | Full-Auto: **${ex.autoTradeEnabled ? "BẬT" : "TẮT"}** | Khả dụng: **$${ex.availableBalanceUsdt.toFixed(2)}** | Vị thế: **${ex.openOrders.length}/${ex.maxOpenPositions}** | Kèo Vàng: **${goldenCount}**.`;
@@ -835,7 +835,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
             `🔎 **Đào sâu Nhánh 2 — Có Kèo Vàng nhưng Full-Auto không vào lệnh:**\n${diag}\n\n` +
             "**Anh kiểm tra lần lượt 4 điểm sau:**\n" +
             "1. Đảm bảo đã bật nút **Khởi động 24/7** (góc trên phải) VÀ tích **Full-Auto** trong tab Cấu hình.\n" +
-            "2. Kiểm tra **Trung tâm Điều khiển → Nhật ký hệ thống**: hệ thống luôn ghi rõ `[LIVE] Full-Auto bỏ qua <MÃ>: <Lý do>` hoặc `Lá chắn Regime Shield đang tạm khóa...`.\n" +
+            "2. Kiểm tra **Trung tâm Điều khiển → Nhật ký hệ thống**: hệ thống luôn ghi rõ `[LIVE] Full-Auto bỏ qua <MÃ>: <Lý do>` hoặc `Lá chắn Regime Shield (K3) đang tạm khóa...`.\n" +
             "3. Lưu ý `PAPER` và `LIVE` độc lập hoàn toàn: lệnh đang chạy bên `PAPER` không chặn bên `LIVE`.\n" +
             "4. Nếu muốn tự test 1 lệnh ngay: sang tab **Kèo Vàng Dự phóng** bấm nút **Vào Ngay** hoặc sang **Phân tích Mã đơn** đặt lệnh tay.",
         };
@@ -980,8 +980,9 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
         ],
         text:
           `🛡️ **Giải đáp Tình huống — Tại sao hệ thống Tự đóng lệnh / Tự hủy LIMIT:**\n${diag}\n\n` +
-          "1. **Lệnh đang lãi nhưng tự đóng (`FORECAST_FLAT_PROFIT_EXIT` / `FORECAST_FLIP_EXIT`):**\n" +
-          "   • Khi lệnh đã đạt lợi nhuận từ **>= 0.35R** và dự phóng 30 nến chuyển sang đi ngang hết sóng, hoặc dự phóng đảo chiều ngược pha **3 chu kỳ liên tiếp**, bot chủ động đóng lệnh để **bảo toàn lãi thật**, không chờ giá quay ngược cắn SL.\n" +
+          "1. **Lệnh đang lãi/lỗ nhưng tự đóng (`FORECAST_FLAT_PROFIT_EXIT` / `FORECAST_FLIP_EXIT` / `EarlyCut -0.45R`):**\n" +
+          "   • **Chốt bảo toàn lãi (`Q8`):** Khi lệnh đã lãi từ **>= 0.35R** và dự phóng 30 nến chuyển sang đi ngang hết sóng, bot chủ động chốt bảo toàn lãi thay vì chờ hồi về hòa vốn (còn sóng chạy khỏe sẽ gồng tới `TP3`, riêng **Siêu Kèo** được nâng **1.5x vốn**).\n" +
+          "   • **Cắt lỗ sớm (`EarlyCut -0.45R`):** Nếu lệnh đang âm từ `-0.45R` trở đi mà dự phóng đảo chiều ngược pha liên tiếp, bot cắt sớm để né chạm SL cứng `-1R`.\n" +
           "   • *Ngoại lệ:* Lệnh thủ công đặt từ **Phòng Phân tích Mã đơn** khi **tắt Full-Auto** sẽ không bị đóng sớm tự động.\n\n" +
           "2. **Lệnh chờ `LIMIT` tự dưng bị hủy (`CANCELLED`):**\n" +
           "   • Khi đang bật `Full-Auto`, nếu dự phóng đổi hướng hoặc giá trôi xa quá vùng Entry tối ưu trước khi khớp, bot tự hủy lệnh chờ `LIMIT` (hoàn toàn **không mất phí**).",
@@ -1047,7 +1048,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
         "• *Web Binance chưa F5:* Trình duyệt `demo.binance.com` hoặc Binance đôi khi giữ cache số cũ — hãy bấm **F5** và mở tab **Lịch sử giao dịch** để đối chiếu.\n" +
         "• *Phí giao dịch & Funding 8h:* Lệnh `CANCELLED` không mất phí; chỉ lệnh đã khớp (`ACTIVE`/`CLOSED`) mới trừ phí sàn + Funding.\n\n" +
         "**2. Thấy Kèo Vàng (`GOLDEN_TRIGGER`) nhưng Full-Auto không vào lệnh:**\n" +
-        "• *Đây là cơ chế bảo vệ bình thường nếu:* (a) Đã có lệnh cùng mã hoặc **cùng ngành** đang mở ở chế độ hiện tại (Max 1 mã/ngành); (b) Mã đó vừa cắt lỗ trong vòng **6 giờ** (Cooldown); (c) Giá thực tế đã chạy lệch khỏi Entry dự phóng quá `maxEntryDriftPct`; (d) Lá chắn `Regime Shield` tạm khóa vì thị trường đi ngang/nhiễu; (e) Đạt trần `maxOpenPositions` hoặc `Kill-Switch` lỗ ngày đã kích hoạt.\n" +
+        "• *Đây là cơ chế bảo vệ bình thường nếu:* (a) Đã có lệnh cùng mã hoặc **cùng ngành** đang mở ở chế độ hiện tại (Max 1 mã/ngành); (b) Mã đó vừa cắt lỗ trong vòng **6 giờ** (Cooldown); (c) Giá thực tế đã chạy lệch khỏi Entry dự phóng quá `maxEntryDriftPct`; (d) Lá chắn `Regime Shield` (K3) tạm khóa mã thường khi BTC đi ngang (chỉ cho phép **Siêu Kèo** hoặc mã tách đàn `|RS vs BTC| >= 2.5%`); (e) Đạt trần `maxOpenPositions` hoặc `Kill-Switch` lỗ ngày đã kích hoạt.\n" +
         "• *Cách kiểm tra ngay:* Vào **Trung tâm Điều khiển → Nhật ký hệ thống (SQLite)** để xem dòng log `[LIVE] Full-Auto bỏ qua ...` ghi rõ lý do từng mã.\n\n" +
         "**3. Các cảnh báo kỹ thuật & Mã lỗi sàn thường gặp:**\n" +
         "• `Luồng WebSocket bị treo quá 35s`: **Bình thường** (do mạng hoặc sàn ngắt nhịp), động cơ tự động nối lại sau 2s, dữ liệu nến & lệnh không bị mất.\n" +

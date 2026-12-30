@@ -11,6 +11,7 @@ export interface AiMatrixInput {
   tf1h?: { bias: "LONG" | "SHORT" | "NEUTRAL"; probability: number; expectedReturnPct: number } | null;
   tf5m?: { bias: "LONG" | "SHORT" | "NEUTRAL"; probability: number; expectedReturnPct: number } | null;
   fundingRatePct?: number | null;
+  openInterestUsd?: number | null;
   takerBuyPct1h?: number | null;
   rsVsBtc24h?: number;
   activeOrder?: {
@@ -45,17 +46,30 @@ export function evaluateLocalAiMatrix(input: AiMatrixInput): LocalAiVerdict {
   const p5m = input.tf5m?.probability ?? 0;
 
   const tags: string[] = [];
-  if (input.rsVsBtc24h !== undefined) {
-    if (input.rsVsBtc24h >= 2) tags.push(`RS +${input.rsVsBtc24h.toFixed(1)}% vs BTC`);
-    else if (input.rsVsBtc24h <= -2) tags.push(`RS ${input.rsVsBtc24h.toFixed(1)}% vs BTC`);
+  if (input.rsVsBtc24h !== undefined && input.rsVsBtc24h !== null) {
+    tags.push(`RS ${input.rsVsBtc24h >= 0 ? "+" : ""}${input.rsVsBtc24h.toFixed(1)}% vs BTC`);
   }
   if (input.takerBuyPct1h !== null && input.takerBuyPct1h !== undefined) {
     if (input.takerBuyPct1h >= 53) tags.push(`Mua CĐ ${input.takerBuyPct1h.toFixed(0)}%`);
     else if (input.takerBuyPct1h <= 47) tags.push(`Bán CĐ ${(100 - input.takerBuyPct1h).toFixed(0)}%`);
+    else tags.push(`CĐ cân bằng ${input.takerBuyPct1h.toFixed(0)}%`);
   }
   if (input.fundingRatePct !== null && input.fundingRatePct !== undefined) {
     if (input.fundingRatePct >= 0.03) tags.push(`Funding nóng +${input.fundingRatePct.toFixed(3)}%`);
     else if (input.fundingRatePct <= -0.03) tags.push(`Funding âm ${input.fundingRatePct.toFixed(3)}%`);
+    else tags.push(`Funding ${input.fundingRatePct >= 0 ? "+" : ""}${input.fundingRatePct.toFixed(3)}%`);
+  }
+  if (input.openInterestUsd !== null && input.openInterestUsd !== undefined && input.openInterestUsd > 0) {
+    const oi = input.openInterestUsd;
+    const oiFmt =
+      oi >= 1_000_000_000
+        ? `$${(oi / 1_000_000_000).toFixed(2)}B`
+        : oi >= 1_000_000
+        ? `$${(oi / 1_000_000).toFixed(1)}M`
+        : oi >= 1_000
+        ? `$${(oi / 1_000).toFixed(0)}K`
+        : `$${oi.toFixed(0)}`;
+    tags.push(`OI ${oiFmt}`);
   }
 
   // NHÁNH 1: ĐANG GIỮ VỊ THẾ THỰC TẾ (ACTIVE / PENDING)
