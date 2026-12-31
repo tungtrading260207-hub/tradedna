@@ -222,6 +222,7 @@ export interface MarketMonitorSnapshot {
   wsConnected: boolean;
   wsLastPacketAt: number;
   wsTickerCount: number;
+  funnelCandidateCount?: number;
   filterResult: JunkFilterResult | null;
   tiers: {
     tf1d: TierSyncState;
@@ -246,6 +247,7 @@ export class FunnelScheduler {
   private tradableSet: Set<string> | undefined;
   private exchangeSpecs = new Map<string, SymbolExchangeSpec>();
   private lastFilterResult: JunkFilterResult | null = null;
+  private lastFunnelCandidateCount = 0;
   private lastForecastSnapshot: ForecastSnapshot | null = null;
   private lastExchangeInfoAt = 0;
   private lastOiSyncAt = 0;
@@ -567,6 +569,7 @@ export class FunnelScheduler {
       wsConnected: this.stream.isConnected,
       wsLastPacketAt: this.stream.lastPacketAt,
       wsTickerCount: this.stream.tickers.size,
+      funnelCandidateCount: this.lastFunnelCandidateCount,
       filterResult: this.lastFilterResult,
       tiers: {
         tf1d: { ...this.tierState.tf1d },
@@ -737,6 +740,7 @@ export class FunnelScheduler {
       maxTotal: 120,
       ringBuffers: this.ringBuffers,
     });
+    this.lastFunnelCandidateCount = smartCandidates.length;
     const smartSymbols = smartCandidates.map((a) => a.symbol);
     // Nạp mồi tối đa 15 mã sạch mới/chu kỳ chưa có nến 1H để V13 có dữ liệu quét toàn bộ nhóm >= 3M
     const coldCleanFor1H = cleanAssets

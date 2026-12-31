@@ -448,7 +448,7 @@ if (parentPort) {
           }
           break;
         case "GET_LOGS":
-          if (db) post({ type: "LOGS_DATA", payload: db.getRecentLogs(msg.limit ?? 30) });
+          if (db) post({ type: "LOGS_DATA", payload: db.getRecentLogs(msg.limit ?? 400, 12) });
           break;
         case "SHUTDOWN":
           shutdown();

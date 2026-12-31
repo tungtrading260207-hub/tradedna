@@ -406,11 +406,12 @@ export class LocalDatabase {
     stmt.run(level, source, message, Date.now());
   }
 
-  getRecentLogs(limit = 50): Array<{ id: number; level: string; source: string; message: string; created_at: number }> {
+  getRecentLogs(limit = 400, hoursWindow = 12): Array<{ id: number; level: string; source: string; message: string; created_at: number }> {
+    const cutoff = Date.now() - Math.max(1, hoursWindow) * 3_600_000;
     const stmt = this.db.prepare(
-      "SELECT id, level, source, message, created_at FROM system_logs ORDER BY id DESC LIMIT ?"
+      "SELECT id, level, source, message, created_at FROM system_logs WHERE created_at >= ? ORDER BY id DESC LIMIT ?"
     );
-    return stmt.all(limit) as unknown as Array<{
+    return stmt.all(cutoff, limit) as unknown as Array<{
       id: number;
       level: string;
       source: string;
@@ -480,7 +481,7 @@ export class LocalDatabase {
   /**
    * Tự động cắt tỉa dữ liệu cũ toàn diện để chống phình SQLite & ổ cứng khi chạy 24/7:
    * - rankings: giữ 3 ngày (dữ liệu từng phút)
-   * - system_logs: giữ 7 ngày
+   * - system_logs: giữ 24 giờ & tối đa 10,000 dòng mới nhất (chống phình SQLite)
    * - candles: 5m giữ 7 ngày (>2000 nến), 1h giữ 75 ngày (>1800 nến)
    * - orders: chỉ dọn lệnh đã CLOSED/CANCELLED quá 90 ngày (giữ nguyên ACTIVE/PENDING)
    */
@@ -497,9 +498,15 @@ export class LocalDatabase {
       .prepare("DELETE FROM rankings WHERE updated_at < ?")
       .run(now - Math.max(1, retentionDays) * dayMs);
 
-    const delLogs = this.db
+    const delLogsByAge = this.db
       .prepare("DELETE FROM system_logs WHERE created_at < ?")
-      .run(now - 7 * dayMs);
+      .run(now - dayMs);
+
+    const delLogsByCap = this.db
+      .prepare("DELETE FROM system_logs WHERE id NOT IN (SELECT id FROM system_logs ORDER BY id DESC LIMIT 10000)")
+      .run();
+
+    const delLogs = { changes: Number(delLogsByAge.changes) + Number(delLogsByCap.changes) };
 
     const delCandles5m = this.db
       .prepare("DELETE FROM candles WHERE interval = '5m' AND open_time < ?")

@@ -49,7 +49,7 @@ const api: DesktopApiBridge = {
   getConfig: () => ipcRenderer.invoke("config:get"),
   saveConfig: (partial) => ipcRenderer.invoke("config:set", partial),
   getDbStats: () => ipcRenderer.invoke("db:stats"),
-  getRecentLogs: (limit = 30) => ipcRenderer.invoke("db:logs", limit),
+  getRecentLogs: (limit = 400) => ipcRenderer.invoke("db:logs", limit),
   getVaultStatus: () => ipcRenderer.invoke("vault:status"),
   saveVaultCredentials: (input) => ipcRenderer.invoke("vault:save", input),
   clearVaultCredentials: () => ipcRenderer.invoke("vault:clear"),

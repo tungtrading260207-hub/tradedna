@@ -300,8 +300,8 @@ export class MultiTimeframeForecastEngine {
       sectorMap.set(s.sector, s);
     }
 
-    // Luôn bao gồm tối đa 60 ứng viên thông minh (Top Vol + Sector Leaders + RS + Funding/Trades) + TOÀN BỘ mã đang giữ lệnh
-    const smartPool = params.cleanAssets.slice(0, 60);
+    // Luôn bao gồm tối đa 120 ứng viên thông minh từ Phễu V13 + TOÀN BỘ mã đang giữ lệnh
+    const smartPool = params.cleanAssets.slice(0, 120);
     const topSet = new Set(smartPool.map((a) => a.symbol));
     const priorityAssets = params.cleanAssets.filter((a) => priority.has(a.symbol) && !topSet.has(a.symbol));
     const targetAssets = [...priorityAssets, ...smartPool];

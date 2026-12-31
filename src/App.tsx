@@ -135,6 +135,7 @@ interface MarketMonitorSnapshot {
   wsConnected: boolean;
   wsLastPacketAt: number;
   wsTickerCount: number;
+  funnelCandidateCount?: number;
   filterResult: {
     totalScanned: number;
     passedCount: number;
@@ -399,7 +400,7 @@ export default function App() {
       api.getEngineStatus(),
       api.getConfig(),
       api.getDbStats(),
-      api.getRecentLogs(30),
+      api.getRecentLogs(400),
       api.getVaultStatus(),
       api.getMarketSnapshot(),
       api.getForecastSnapshot(),
@@ -435,7 +436,7 @@ export default function App() {
     if (!api) return;
     const unsubStatus = api.onEngineStatus((next) => {
       setStatus(next);
-      void api.getRecentLogs(30).then(setLogs);
+      void api.getRecentLogs(400).then(setLogs);
       void api.getDbStats().then(setDbStats);
     });
     const unsubMarket = api.onMarketSnapshot((snap) => {
@@ -993,19 +994,23 @@ export default function App() {
                 <div className="flex flex-col rounded-xl border border-border bg-transparent p-5 lg:col-span-2">
                   <h3 className="mb-4 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-primary">
                     <Layers className="h-4 w-4" />
-                    Trạng thái Kiến trúc Phễu 3 Tầng
+                    Luồng Lọc Phễu V13 (5 Bước Thực Chiến)
                   </h3>
                   <div className="flex flex-1 flex-col justify-between space-y-2 text-xs">
                     <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
-                      <span className="text-muted-foreground">Luồng giá WebSocket (1s)</span>
+                      <span className="text-muted-foreground">B1. Giá sàn Realtime (1s)</span>
                       <span className={`font-semibold ${market?.wsConnected ? "text-emerald-400" : "text-amber-400"}`}>
                         {market?.wsConnected
                           ? `LIVE (${market.wsTickerCount} mã)`
+                          : market?.wsTickerCount
+                          ? `REST Fallback (${market.wsTickerCount} mã)`
                           : "Đang kết nối..."}
                       </span>
                     </div>
                     <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
-                      <span className="text-muted-foreground">Siết lọc mã rác & Ngành</span>
+                      <span className="text-muted-foreground">
+                        B2. Sàng thanh khoản (Vol ≥ {(config.minQuoteVolume24hUsdt / 1_000_000).toFixed(0)}M)
+                      </span>
                       <span className={`font-semibold ${market?.filterResult ? "text-emerald-400" : "text-amber-400"}`}>
                         {market?.filterResult
                           ? `${market.filterResult.passedCount}/${market.filterResult.totalScanned} mã sạch (${market.filterResult.sectors.length} ngành)`
@@ -1013,61 +1018,23 @@ export default function App() {
                       </span>
                     </div>
                     <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
-                      <span className="text-muted-foreground">Tầng 1 — Dữ liệu 1D (15m/lần)</span>
-                      <span
-                        className={`font-semibold ${
-                          market?.tiers.tf1d.inProgress
-                            ? "text-sky-400"
-                            : market?.tiers.tf1d.syncedSymbols
-                            ? "text-emerald-400"
-                            : "text-amber-400"
-                        }`}
-                      >
-                        {market?.tiers.tf1d.inProgress
-                          ? "Đang đồng bộ..."
-                          : market?.tiers.tf1d.syncedSymbols
-                          ? `${market.tiers.tf1d.syncedSymbols} mã (${formatTime(market.tiers.tf1d.lastSyncAt)})`
+                      <span className="text-muted-foreground">B3. Phễu V13 (Lọc đi ngang • Trần 120)</span>
+                      <span className="font-semibold text-primary">
+                        {market?.funnelCandidateCount !== undefined
+                          ? `${market.funnelCandidateCount}/120 mã qua phễu`
+                          : "Đang chọn lọc..."}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
+                      <span className="text-muted-foreground">B4. Đồng bộ Nến (1D • 1H • 5M)</span>
+                      <span className="text-right font-semibold text-emerald-400">
+                        {market
+                          ? `1D:${market.tiers.tf1d.inProgress ? "..." : market.tiers.tf1d.syncedSymbols} • 1H:${market.tiers.tf1h.inProgress ? "..." : market.tiers.tf1h.syncedSymbols} • 5M:${market.tiers.tf5m.inProgress ? "..." : market.tiers.tf5m.syncedSymbols}`
                           : "Chờ chu kỳ"}
                       </span>
                     </div>
                     <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
-                      <span className="text-muted-foreground">Tầng 2 — Dữ liệu 1H (5m/lần)</span>
-                      <span
-                        className={`font-semibold ${
-                          market?.tiers.tf1h.inProgress
-                            ? "text-sky-400"
-                            : market?.tiers.tf1h.syncedSymbols
-                            ? "text-emerald-400"
-                            : "text-amber-400"
-                        }`}
-                      >
-                        {market?.tiers.tf1h.inProgress
-                          ? "Đang đồng bộ..."
-                          : market?.tiers.tf1h.syncedSymbols
-                          ? `${market.tiers.tf1h.syncedSymbols} mã (${formatTime(market.tiers.tf1h.lastSyncAt)})`
-                          : "Chờ chu kỳ"}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
-                      <span className="text-muted-foreground">Tầng 3 — Dữ liệu 5M (1m/lần)</span>
-                      <span
-                        className={`font-semibold ${
-                          market?.tiers.tf5m.inProgress
-                            ? "text-sky-400"
-                            : market?.tiers.tf5m.syncedSymbols
-                            ? "text-emerald-400"
-                            : "text-amber-400"
-                        }`}
-                      >
-                        {market?.tiers.tf5m.inProgress
-                          ? "Đang đồng bộ..."
-                          : market?.tiers.tf5m.syncedSymbols
-                          ? `${market.tiers.tf5m.syncedSymbols} mã (${formatTime(market.tiers.tf5m.lastSyncAt)})`
-                          : "Chờ chu kỳ"}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
-                      <span className="text-muted-foreground">Phễu 5 Nguồn (Vol + Ngành + RS + Dòng tiền)</span>
+                      <span className="text-muted-foreground">B5. Lõi Dự Phóng 30 Nến</span>
                       <span className="font-semibold text-primary">
                         {forecast
                           ? `${forecast.evaluatedCount} mã (${forecast.goldenTriggerCount} Kèo Vàng • ${forecast.sTierCount} S-Tier)`
@@ -1098,7 +1065,7 @@ export default function App() {
                 <div className="flex flex-col overflow-hidden rounded-xl border border-border bg-transparent p-5 lg:col-span-3">
                   <h3 className="mb-4 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-primary">
                     <Terminal className="h-4 w-4" />
-                    Nhật ký Hệ thống Cục bộ (SQLite)
+                    Nhật ký Hệ thống Cục bộ (12 giờ gần nhất • SQLite)
                   </h3>
                   <div className="min-h-[260px] flex-1 space-y-1.5 overflow-y-auto pr-1 font-mono text-[11px]">
                     {logs.length === 0 ? (

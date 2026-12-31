@@ -327,7 +327,7 @@ function registerIpcHandlers(): void {
     requestWorker({ type: "UPDATE_CONFIG", payload: partial }, "CONFIG_DATA")
   );
   ipcMain.handle("db:stats", () => requestWorker({ type: "GET_DB_STATS" }, "DB_STATS"));
-  ipcMain.handle("db:logs", (_e, limit = 30) =>
+  ipcMain.handle("db:logs", (_e, limit = 400) =>
     requestWorker({ type: "GET_LOGS", limit }, "LOGS_DATA")
   );
 
