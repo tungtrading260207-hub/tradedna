@@ -136,6 +136,17 @@ interface MarketMonitorSnapshot {
   wsLastPacketAt: number;
   wsTickerCount: number;
   funnelCandidateCount?: number;
+  funnelBreakdown?: {
+    mode: "V13" | "WARMUP";
+    openOrders: number;
+    l1LiquidTrend: number;
+    l2Align1d1h: number;
+    l3SurgeBreak: number;
+    l4ExpansionRs: number;
+    l5MegaBreak: number;
+    totalPassed: number;
+    selectedCount: number;
+  } | null;
   filterResult: {
     totalScanned: number;
     passedCount: number;
@@ -1017,13 +1028,45 @@ export default function App() {
                           : "Đang quét..."}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
-                      <span className="text-muted-foreground">B3. Phễu V13 (Lọc đi ngang • Trần 120)</span>
-                      <span className="font-semibold text-primary">
-                        {market?.funnelCandidateCount !== undefined
-                          ? `${market.funnelCandidateCount}/120 mã qua phễu`
-                          : "Đang chọn lọc..."}
-                      </span>
+                    <div className="border-b border-border/60 pb-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-muted-foreground">B3. Phễu V13 (Lọc đi ngang • Trần 120)</span>
+                        <span className="font-semibold text-primary">
+                          {market?.funnelBreakdown
+                            ? `${market.funnelBreakdown.selectedCount}/120 mã (đạt chuẩn: ${market.funnelBreakdown.totalPassed})`
+                            : market?.funnelCandidateCount !== undefined
+                            ? `${market.funnelCandidateCount}/120 mã qua phễu`
+                            : "Đang chọn lọc..."}
+                        </span>
+                      </div>
+                      {market?.funnelBreakdown && (
+                        <div className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1 pl-2 text-[11px] text-muted-foreground">
+                          <div className="flex items-center justify-between">
+                            <span>• L1 Thanh khoản (≥15M, rung ≥1.6%)</span>
+                            <span className="font-semibold text-foreground/90">{market.funnelBreakdown.l1LiquidTrend}</span>
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <span>• L2 Đồng pha 2 khung (1D + 1H)</span>
+                            <span className="font-semibold text-foreground/90">{market.funnelBreakdown.l2Align1d1h}</span>
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <span>• L3 Dòng tiền nổ / Phá vỡ 6H</span>
+                            <span className="font-semibold text-foreground/90">{market.funnelBreakdown.l3SurgeBreak}</span>
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <span>• L4 Bung biên / Tách đàn RS</span>
+                            <span className="font-semibold text-foreground/90">{market.funnelBreakdown.l4ExpansionRs}</span>
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <span>• L5 Vốn lớn phá vỡ (≥30M)</span>
+                            <span className="font-semibold text-foreground/90">{market.funnelBreakdown.l5MegaBreak}</span>
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <span>• Giữ lệnh mở (Open Orders)</span>
+                            <span className="font-semibold text-emerald-400">{market.funnelBreakdown.openOrders}</span>
+                          </div>
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
                       <span className="text-muted-foreground">B4. Đồng bộ Nến (1D • 1H • 5M)</span>
