@@ -250,39 +250,47 @@ export class FunnelScheduler {
     }
     this.focusedSymbol = sym;
     this.focusedInterval = interval;
-    const bundle = await this.analyzeFocusedAsset(sym, interval, true);
-    return { ok: true, bundle };
+    const res = await this.analyzeFocusedAsset(sym, interval, true);
+    if (!res.bundle) {
+      return { ok: false, error: res.error ?? `Không thể phân tích ${sym} lúc này.` };
+    }
+    return { ok: true, bundle: res.bundle };
   }
 
   private async analyzeFocusedAsset(
     sym: string,
     interval: SingleAssetInterval,
     forcePullLatest: boolean
-  ): Promise<SingleAssetAnalysisBundle | null> {
+  ): Promise<{ bundle: SingleAssetAnalysisBundle | null; error?: string }> {
+    let lastPullErr: string | undefined;
     try {
       const pull = async (tf: "1d" | "4h" | "1h" | "15m" | "5m", fullLimit: number) => {
-        const rb = this.ringBuffers.get(`${sym}:${tf}`);
-        if (!rb || rb.size < 160) {
-          const bars = await this.fapi.fetchKlines(sym, tf, fullLimit);
-          if (bars.length > 0) this.upsertRingBuffer(sym, tf, bars);
-        } else if (forcePullLatest) {
-          const bars = await this.fapi.fetchKlines(sym, tf, 15);
-          if (bars.length > 0) this.upsertRingBuffer(sym, tf, bars);
+        try {
+          const rb = this.ringBuffers.get(`${sym}:${tf}`);
+          if (!rb || rb.size < 160) {
+            const bars = await this.fapi.fetchKlines(sym, tf, fullLimit);
+            if (bars.length > 0) this.upsertRingBuffer(sym, tf, bars);
+          } else if (forcePullLatest) {
+            const bars = await this.fapi.fetchKlines(sym, tf, 15);
+            if (bars.length > 0) this.upsertRingBuffer(sym, tf, bars);
+          }
+        } catch (err) {
+          lastPullErr = err instanceof Error ? err.message : String(err);
         }
       };
 
-      await Promise.all([
-        pull(interval, 500),
-        pull("1d", 500),
-        pull("1h", 500),
-        pull("5m", 500),
-      ]);
+      const uniqueTfs = Array.from(new Set<SingleAssetInterval | "1d" | "1h" | "5m">([interval, "1d", "1h", "5m"]));
+      await Promise.all(uniqueTfs.map((tf) => pull(tf, 500)));
 
       let ticker = this.stream.tickers.get(sym);
       if (!ticker) {
-        const all = await this.fapi.fetch24hrTickers();
-        for (const t of all) this.stream.tickers.set(t.symbol, t);
-        ticker = this.stream.tickers.get(sym);
+        try {
+          const all = await this.fapi.fetch24hrTickers();
+          for (const t of all) this.stream.tickers.set(t.symbol, t);
+          ticker = this.stream.tickers.get(sym);
+        } catch {
+          // fallback sang giá đóng cửa nến mới nhất
+        }
       }
 
       const lastPrice = ticker?.lastPrice ?? this.ringBuffers.get(`${sym}:${interval}`)?.latest()?.close ?? 0;
@@ -296,6 +304,15 @@ export class FunnelScheduler {
       }
 
       const mainBars = this.ringBuffers.get(`${sym}:${interval}`)?.toArray() ?? [];
+      if (mainBars.length < 100) {
+        return {
+          bundle: null,
+          error: lastPullErr
+            ? `Lỗi tải nến ${sym} (${interval.toUpperCase()}): ${lastPullErr}`
+            : `Mã ${sym} chưa đủ 100 nến khung ${interval.toUpperCase()} (hiện có ${mainBars.length} nến).`,
+        };
+      }
+
       const d1Bars = this.ringBuffers.get(`${sym}:1d`)?.toArray() ?? [];
       const h1Bars = this.ringBuffers.get(`${sym}:1h`)?.toArray() ?? [];
       const m5Bars = this.ringBuffers.get(`${sym}:5m`)?.toArray() ?? [];
@@ -319,9 +336,12 @@ export class FunnelScheduler {
         this.lastSingleAnalysis = bundle;
         this.onSingleAnalysis?.(bundle);
       }
-      return bundle;
-    } catch {
-      return this.lastSingleAnalysis;
+      return { bundle };
+    } catch (err) {
+      return {
+        bundle: null,
+        error: err instanceof Error ? err.message : String(err),
+      };
     }
   }
 
