@@ -19,3 +19,4 @@ release/
 .DS_Store
 Thumbs.db
 scripts/.research-cache/
+scripts/.fullmarket-cache/

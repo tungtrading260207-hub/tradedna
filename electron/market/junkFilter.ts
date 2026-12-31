@@ -62,7 +62,7 @@ export function filterAndGroupBySector(
   options: JunkFilterOptions
 ): JunkFilterResult {
   const minVol = Math.max(1_000_000, options.minQuoteVolume24hUsdt);
-  const minTrades = options.minTradesCount24h ?? 8_000;
+  const minTrades = options.minTradesCount24h ?? 2_500;
   const maxVolPct = options.maxVolatility24hPct ?? 85;
 
   const btcTicker = tickers.find((t) => t.symbol === "BTCUSDT");

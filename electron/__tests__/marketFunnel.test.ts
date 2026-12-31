@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { CandleRingBuffer } from "../core/ringBuffer";
 import { selectSmartCandidates } from "../market/funnelScheduler";
 import { filterAndGroupBySector, type RawTicker24h } from "../market/junkFilter";
 import { getCryptoSector, isEligibleUsdtPerpSymbol } from "../market/universe";
@@ -154,5 +155,58 @@ describe("Bước 2 — Phân ngành & Bộ lọc Siết Mã Rác Động", () =
     expect(syms).toContain("TOK68USDT"); // Nguồn 5: Funding Extreme
     expect(syms).toContain("TOK69USDT"); // Nguồn 5: Trades Intensity
     expect(picked.length).toBeLessThanOrEqual(60);
+  });
+
+  it("Phễu V13 (có ringBuffers) loại bỏ mã đi ngang (không nhồi rác) và mở trần tối đa 120 mã", () => {
+    const ringBuffers = new Map<string, CandleRingBuffer>();
+    const assets = Array.from({ length: 40 }, (_, idx) => {
+      const sym = `V13_${idx}USDT`;
+      const rb1h = new CandleRingBuffer(120);
+      const isActive = idx < 15; // Chỉ 15 mã có sóng khỏe (ATR >= 1.8%), 25 mã còn lại đi ngang (ATR ~0.3%)
+      for (let k = 0; k < 65; k++) {
+        const base = 100 + (isActive ? k * 0.6 : (k % 2) * 0.1);
+        const spread = isActive ? 2.2 : 0.3;
+        rb1h.push({
+          openTime: k * 3600_000,
+          closeTime: (k + 1) * 3600_000 - 1,
+          open: base,
+          high: base + spread,
+          low: base - spread * 0.5,
+          close: base + (isActive ? 0.5 : 0.05),
+          volume: isActive && k === 64 ? 5000 : 1000,
+          quoteVolume: 100_000,
+          tradesCount: 200,
+        });
+      }
+      ringBuffers.set(`${sym}:1h`, rb1h);
+      return {
+        symbol: sym,
+        sector: `SEC_${idx % 4}`,
+        lastPrice: 120,
+        priceChangePercent: isActive ? 5 : 0.2,
+        rsVsBtc24h: isActive ? 4 : 0.1,
+        quoteVolume24h: isActive ? 20_000_000 : 30_000_000, // Mã đi ngang thậm chí Vol to hơn!
+        tradesCount24h: 10_000,
+        volatility24hPct: isActive ? 6 : 0.5,
+        liquidityRankScore: 100 - idx,
+        fundingRatePct: 0.01,
+        openInterestUsd: 10_000_000,
+        takerBuyPct1h: 55,
+      };
+    });
+
+    const picked = selectSmartCandidates({
+      cleanAssets: assets,
+      sectors: [],
+      openOrderSymbols: ["V13_39USDT"],
+      maxTotal: 120,
+      ringBuffers,
+    });
+
+    const syms = picked.map((a) => a.symbol);
+    expect(syms).toContain("V13_39USDT"); // Luôn giữ mã đang mở lệnh
+    expect(syms).toContain("V13_0USDT");  // Giữ mã sóng khỏe
+    expect(syms).not.toContain("V13_20USDT"); // Loại thẳng mã đi ngang dù Vol to hơn, KHÔNG nhồi rác!
+    expect(picked.length).toBe(16); // 15 mã khỏe + 1 open order
   });
 });

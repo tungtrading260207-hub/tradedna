@@ -21,7 +21,7 @@ export const DEFAULT_ENGINE_CONFIG: RiskAndEngineConfig = {
   dailyMaxDrawdownPct: 6,
   executionMode: "PAPER",
   autoTradeEnabled: false,
-  minQuoteVolume24hUsdt: 15_000_000,
+  minQuoteVolume24hUsdt: 3_000_000,
   minForecastProbability: 75,
   minRiskRewardRatio: 1.5,
   maxEntryDriftPct: 1.2,

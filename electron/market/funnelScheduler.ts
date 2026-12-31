@@ -23,21 +23,123 @@ import {
 } from "./junkFilter";
 
 /**
- * Phễu chọn Ứng viên Thông minh 5 Nguồn (tối đa maxTotal = 60 mã):
- * 1. Toàn bộ mã đang giữ lệnh (openOrderSymbols) — ưu tiên tuyệt đối
- * 2. Top 25 mã thanh khoản cao nhất (xương sống thị trường)
- * 3. Top 15 mã Leader đang kéo sóng các ngành mạnh nhất (tăng & giảm)
- * 4. Top 10 mã tách đàn (|RS vs BTC| >= 1.5% & biên độ khỏe) ngoài Top thanh khoản
- * 5. Top 10 mã Funding Extreme (|Funding| >= 0.02%) & Trades Intensity đột biến
+ * Phễu V13 Đa Kênh Chất Lượng Động (trần mặc định maxTotal = 120 mã, không nhồi rác):
+ * - Luôn giữ toàn bộ mã đang có lệnh mở (openOrderSymbols).
+ * - Khi có dữ liệu nến 1H/1D (ringBuffers >= 55 nến 1H), lọc chính xác qua 4 Lỗ Phễu chuyên biệt:
+ *   L1: Thanh khoản khỏe (>= 15M) & ATR14 >= 1.6%
+ *   L2: Đồng pha 1D + 1H (EMA20/EMA50) & ATR14 >= 1.44%
+ *   L3: Bùng nổ dòng tiền (R-Vol 1H >= 1.4x hoặc Phá vỡ 6H mới) & ATR14 >= 1.44%
+ *   L4: Bung biên độ / Tách đàn (BBWidth >= 6% hoặc |RS vs BTC| >= 2.5%) & ATR14 >= 1.6%
+ *   L5: Khe hẹp vốn lớn (>= 30M) đồng pha 1D+1H & Phá vỡ 6H & ATR14 >= 1.2%
+ * - Khi chu kỳ đầu mới khởi động app chưa có nến 1H trong RAM, fallback sang 5 nguồn 24h để nạp mồi nến.
  */
 export function selectSmartCandidates(params: {
   cleanAssets: CleanAssetItem[];
   sectors: SectorSummary[];
   openOrderSymbols: string[];
   maxTotal?: number;
+  ringBuffers?: Map<string, CandleRingBuffer>;
 }): CleanAssetItem[] {
-  const maxTotal = Math.max(20, params.maxTotal ?? 60);
+  const maxTotal = Math.max(20, params.maxTotal ?? 120);
   const assetBySym = new Map(params.cleanAssets.map((a) => [a.symbol, a]));
+  const openSet = new Set(params.openOrderSymbols);
+
+  // Chế độ V13 chuẩn khi có ringBuffers đã nạp nến 1H
+  if (params.ringBuffers && params.ringBuffers.size > 0) {
+    const scored: Array<{ item: CleanAssetItem; score: number }> = [];
+    const coldAssets: CleanAssetItem[] = [];
+
+    for (const ca of params.cleanAssets) {
+      if (openSet.has(ca.symbol)) {
+        scored.push({ item: ca, score: 999_999 });
+        continue;
+      }
+
+      const rb1h = params.ringBuffers.get(`${ca.symbol}:1h`);
+      if (!rb1h || rb1h.size < 55) {
+        coldAssets.push(ca);
+        continue;
+      }
+
+      const h1 = rb1h.toArray();
+      const i = h1.length - 1;
+      const cur = h1[i]!;
+
+      let tr14 = 0;
+      for (let k = i - 13; k <= i; k++) {
+        const b = h1[k]!;
+        const pc = h1[k - 1]!.close;
+        tr14 += Math.max(b.high - b.low, Math.abs(b.high - pc), Math.abs(b.low - pc));
+      }
+      const atrPct14 = cur.close > 0 ? ((tr14 / 14) / cur.close) * 100 : 0;
+
+      let ema20 = h1[i - 49]!.close;
+      let ema50 = ema20;
+      for (let k = i - 48; k <= i; k++) {
+        const c = h1[k]!.close;
+        ema20 = ema20 + (2 / 21) * (c - ema20);
+        ema50 = ema50 + (2 / 51) * (c - ema50);
+      }
+      const trend1h = (cur.close > ema20 && ema20 > ema50) || (cur.close < ema20 && ema20 < ema50);
+
+      let trend1d = false;
+      const rb1d = params.ringBuffers.get(`${ca.symbol}:1d`);
+      if (rb1d && rb1d.size >= 26) {
+        const d1 = rb1d.toArray();
+        const dEnd = d1.length - 1;
+        let ema20d = d1[dEnd - 25]!.close;
+        for (let k = dEnd - 24; k <= dEnd; k++) {
+          ema20d = ema20d + (2 / 21) * (d1[k]!.close - ema20d);
+        }
+        trend1d = (cur.close > ema20d && cur.close > ema50) || (cur.close < ema20d && cur.close < ema50);
+      }
+
+      let sumV26 = 0;
+      for (let k = i - 26; k < i; k++) sumV26 += h1[k]!.volume;
+      const ma26 = sumV26 / 26;
+      const rVol1h = ma26 > 0 ? cur.volume / ma26 : 1;
+
+      let hi6 = -Infinity;
+      let lo6 = Infinity;
+      for (let k = i - 6; k < i; k++) {
+        if (h1[k]!.high > hi6) hi6 = h1[k]!.high;
+        if (h1[k]!.low < lo6) lo6 = h1[k]!.low;
+      }
+      const freshBreak1h = rVol1h >= 1.3 && (cur.close > hi6 || cur.close < lo6);
+
+      let sum20 = 0;
+      for (let k = i - 19; k <= i; k++) sum20 += h1[k]!.close;
+      const mean20 = sum20 / 20;
+      let sq = 0;
+      for (let k = i - 19; k <= i; k++) sq += (h1[k]!.close - mean20) ** 2;
+      const bbWidth20 = mean20 > 0 ? ((4 * Math.sqrt(sq / 20)) / mean20) * 100 : 0;
+
+      const rsAbs = Math.abs(ca.rsVsBtc24h);
+      const passHole =
+        (ca.quoteVolume24h >= 15_000_000 && atrPct14 >= 1.6) ||
+        (trend1d && trend1h && atrPct14 >= 1.44) ||
+        ((rVol1h >= 1.4 || freshBreak1h) && atrPct14 >= 1.44) ||
+        ((bbWidth20 >= 6.0 || rsAbs >= 2.5) && atrPct14 >= 1.6) ||
+        (ca.quoteVolume24h >= 30_000_000 && atrPct14 >= 1.2 && trend1d && trend1h && freshBreak1h);
+
+      if (passHole) {
+        const score =
+          atrPct14 * 25 +
+          (trend1d && trend1h ? 15 : 0) +
+          Math.min(18, Math.max(0, (rVol1h - 1) * 10)) +
+          Math.min(10, rsAbs * 2) +
+          (ca.quoteVolume24h >= 15_000_000 ? 6 : 0);
+        scored.push({ item: ca, score });
+      }
+    }
+
+    // Nếu đa số mã đã có nến 1H trong RAM (>= 20 mã), trả thẳng kết quả V13 (không nhồi rác!)
+    if (scored.length > 0 && coldAssets.length < params.cleanAssets.length * 0.7) {
+      scored.sort((a, b) => b.score - a.score);
+      return scored.slice(0, maxTotal).map((s) => s.item);
+    }
+  }
+
   const picked: CleanAssetItem[] = [];
   const seen = new Set<string>();
 
@@ -49,16 +151,14 @@ export function selectSmartCandidates(params: {
     picked.push(item);
   };
 
-  // Nguồn 1: Mã đang giữ lệnh
+  // Fallback chu kỳ khởi động đầu tiên: OpenOrders + Top25 Vol + Sector + RS + Funding/Trades
   for (const sym of params.openOrderSymbols) pushSym(sym);
 
-  // Nguồn 2: Top 25 thanh khoản
   for (const asset of params.cleanAssets.slice(0, 25)) {
     if (picked.length >= maxTotal) break;
     pushSym(asset.symbol);
   }
 
-  // Nguồn 3: Top 15 Sector Leaders kéo sóng (sắp xếp theo |weightedChange24hPct| giảm dần)
   const topSectors = [...params.sectors].sort(
     (a, b) => Math.abs(b.weightedChange24hPct) - Math.abs(a.weightedChange24hPct)
   );
@@ -71,7 +171,6 @@ export function selectSmartCandidates(params: {
     }
   }
 
-  // Nguồn 4: Top 10 mã tách đàn theo |RS vs BTC| >= 1.5% và độ biến động khỏe
   const rsBreakouts = params.cleanAssets
     .filter((a) => !seen.has(a.symbol) && Math.abs(a.rsVsBtc24h) >= 1.5)
     .sort(
@@ -85,7 +184,6 @@ export function selectSmartCandidates(params: {
     rsAdded++;
   }
 
-  // Nguồn 5: Top 10 mã Funding Extreme (|Funding| >= 0.02%) & Trades Intensity cao nhất
   const maxTrades = Math.max(1, ...params.cleanAssets.map((a) => a.tradesCount24h));
   const fundingAndTrades = params.cleanAssets
     .filter((a) => !seen.has(a.symbol))
@@ -101,8 +199,11 @@ export function selectSmartCandidates(params: {
     fAdded++;
   }
 
-  // Bù phần còn trống (nếu thị trường ít mã RS) từ danh sách thanh khoản kế tiếp
-  for (const asset of params.cleanAssets) {
+  // Chu kỳ khởi động: ưu tiên nạp các mã có biên độ 24h khỏe (>= 3.5%) để có nến 1H cho V13 đánh giá
+  const activeFallback = params.cleanAssets
+    .filter((a) => !seen.has(a.symbol) && a.volatility24hPct >= 3.5)
+    .sort((a, b) => b.volatility24hPct - a.volatility24hPct);
+  for (const asset of activeFallback) {
     if (picked.length >= maxTotal) break;
     pushSym(asset.symbol);
   }
@@ -624,7 +725,7 @@ export class FunnelScheduler {
       return this.getSnapshot();
     }
 
-    // Tập mục tiêu thông minh 5 nguồn (OpenOrders + Top25 Vol + Top15 Sector Leaders + Top10 RS + Top10 Funding/Trades)
+    // Phễu V13 Đa Kênh Chất Lượng Động (trần động 120 mã, không nhồi rác)
     const openOrderSymbols = this.db
       .getOrders(50)
       .filter((o) => o.status === "ACTIVE" || o.status === "PENDING")
@@ -633,13 +734,19 @@ export class FunnelScheduler {
       cleanAssets,
       sectors,
       openOrderSymbols,
-      maxTotal: 60,
+      maxTotal: 120,
+      ringBuffers: this.ringBuffers,
     });
     const smartSymbols = smartCandidates.map((a) => a.symbol);
+    // Nạp mồi tối đa 15 mã sạch mới/chu kỳ chưa có nến 1H để V13 có dữ liệu quét toàn bộ nhóm >= 3M
+    const coldCleanFor1H = cleanAssets
+      .filter((a) => (this.ringBuffers.get(`${a.symbol}:1h`)?.size ?? 0) < 55 && !smartSymbols.includes(a.symbol))
+      .slice(0, 15)
+      .map((a) => a.symbol);
     const target1D = Array.from(new Set([...openOrderSymbols, ...smartSymbols]));
-    const target1H = Array.from(new Set([...openOrderSymbols, ...smartSymbols]));
+    const target1H = Array.from(new Set([...openOrderSymbols, ...smartSymbols, ...coldCleanFor1H]));
 
-    // Dynamic 5M Promotion: ưu tiên mã mở lệnh, Kèo Vàng/Chờ hồi, 1D+1H đồng pha, Top CVD/Tachyon 1H & Sector Leaders
+    // Dynamic 5M Promotion: ưu tiên mã mở lệnh, Kèo Vàng/Chờ hồi, 1D+1H đồng pha, Top CVD/Tachyon 1H & top điểm V13
     const prevItems = this.lastForecastSnapshot?.items ?? [];
     const goldenExtra = prevItems
       .filter((it) => it.triggerState === "GOLDEN_TRIGGER" || it.triggerState === "WAITING_PULLBACK")
@@ -661,9 +768,9 @@ export class FunnelScheduler {
         ...aligned1d1hExtra,
         ...cvdTachyonPromo,
         ...sectorLeaderSyms,
-        ...smartSymbols.slice(0, 20),
+        ...smartSymbols.slice(0, 25),
       ])
-    ).slice(0, 40);
+    ).slice(0, 50);
 
     // 5. Đồng bộ theo lịch + TẢI SÂU 1500 NẾN LẦN ĐẦU & NỐI ĐUÔI 15 NẾN CÁC CHU KỲ SAU
     const missing1D = target1D.filter((s) => (this.ringBuffers.get(`${s}:1d`)?.size ?? 0) < 150);
@@ -696,11 +803,11 @@ export class FunnelScheduler {
       await this.syncTier("5m", target5M, 1000, this.tierState.tf5m);
     }
 
-    // 6. Kéo Open Interest (USD) cho tối đa 60 ứng viên thông minh mỗi 5 phút
+    // 6. Kéo Open Interest (USD) cho tối đa 80 ứng viên thông minh mỗi 5 phút
     if (cycleNumber === 1 || now - this.lastOiSyncAt >= 5 * 60_000) {
       this.lastOiSyncAt = now;
       await Promise.all(
-        smartCandidates.slice(0, 60).map((asset) =>
+        smartCandidates.slice(0, 80).map((asset) =>
           this.klineConcurrency(async () => {
             try {
               const contracts = await this.fapi.fetchOpenInterestContracts(asset.symbol);
