@@ -1009,7 +1009,7 @@ export default function App() {
                     </div>
                     <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
                       <span className="text-muted-foreground">
-                        B2. Sàng thanh khoản (Vol ≥ {(config.minQuoteVolume24hUsdt / 1_000_000).toFixed(0)}M)
+                        B2. Sàng thanh khoản (Vol ≥ {((config?.minQuoteVolume24hUsdt ?? 3_000_000) / 1_000_000).toFixed(0)}M)
                       </span>
                       <span className={`font-semibold ${market?.filterResult ? "text-emerald-400" : "text-amber-400"}`}>
                         {market?.filterResult
@@ -1301,7 +1301,7 @@ export default function App() {
                         dailyMaxDrawdownPct: 6,
                         executionMode: "PAPER",
                         autoTradeEnabled: false,
-                        minQuoteVolume24hUsdt: 15_000_000,
+                        minQuoteVolume24hUsdt: 3_000_000,
                         minForecastProbability: 75,
                         minRiskRewardRatio: 1.5,
                         maxEntryDriftPct: 1.2,
