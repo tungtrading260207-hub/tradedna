@@ -1146,23 +1146,23 @@ export class ExecutionEngine {
           continue;
         }
 
-        // Kịch bản 1B: Đang âm >= 0.45R mà 1H rớt về NEUTRAL (mất đồng thuận) KÈM 5M gãy ngược -> Cắt lỗ sớm tránh gồng tới SL -1R
-        if (rMultiple <= -0.45 && fc.direction === "NEUTRAL" && isOpposite5m) {
+        // Kịch bản 1B: Đang âm >= 0.30R KÈM 5M gãy ngược -> Cắt lỗ sớm ngay tránh trượt sâu tới SL -1R
+        if (rMultiple <= -0.3 && isOpposite5m) {
           await this.closeOrCancelOrder(
             order.clientOrderId,
             curPrice,
-            "FORECAST_EARLY_CUT_EXIT (Cắt lỗ sớm -0.45R do 1H mất đồng thuận & 5M gãy ngược)",
+            "FORECAST_EARLY_CUT_EXIT (Cắt lỗ sớm -0.30R do 5M gãy ngược hướng)",
             config
           );
           continue;
         }
 
-        // Kịch bản 2: Dự phóng đi ngang / hết sóng (NEUTRAL) -> Chỉ chốt lời khi đã đạt biên lãi thực >= 0.35R
-        if (rMultiple >= 0.35 && is1hFlatOrExhausted) {
+        // Kịch bản 2: Dự phóng đi ngang / hết sóng (NEUTRAL) -> Chốt lời bảo toàn khi đạt >= 0.40R
+        if (rMultiple >= 0.4 && is1hFlatOrExhausted) {
           await this.closeOrCancelOrder(
             order.clientOrderId,
             curPrice,
-            "FORECAST_FLAT_PROFIT_EXIT (Chốt lời >= 0.35R do dự phóng đi ngang/hết sóng)",
+            "FORECAST_FLAT_PROFIT_EXIT (Chốt lời >= 0.40R do dự phóng đi ngang/hết sóng)",
             config
           );
           continue;
@@ -1185,11 +1185,14 @@ export class ExecutionEngine {
 
       const recentAll = this.db.getOrders(100).filter((o) => o.mode === config.executionMode);
       const activeOrders = recentAll.filter((o) => o.status === "ACTIVE" || o.status === "PENDING");
-      const activeSectors = new Set(
-        activeOrders
-          .map((o) => String(safeParseJson(o.metaJson).sector ?? ""))
-          .filter((s) => s.length > 0)
-      );
+      const maxPerSector = Math.max(1, Math.min(3, Math.round(config.maxOrdersPerSector ?? 1)));
+      const sectorOrderCounts = new Map<string, number>();
+      for (const o of activeOrders) {
+        const sec = String(safeParseJson(o.metaJson).sector ?? "");
+        if (sec.length > 0) {
+          sectorOrderCounts.set(sec, (sectorOrderCounts.get(sec) ?? 0) + 1);
+        }
+      }
       let activeLongs = activeOrders.filter((o) => o.side === "LONG").length;
       let activeShorts = activeOrders.filter((o) => o.side === "SHORT").length;
       const maxPerDirection = Math.max(2, Math.ceil(config.maxOpenPositions * 0.75));
@@ -1216,8 +1219,8 @@ export class ExecutionEngine {
         if (item.direction === "LONG" && activeLongs >= maxPerDirection) continue;
         if (item.direction === "SHORT" && activeShorts >= maxPerDirection) continue;
 
-        // Chống dồn ngành: tối đa 1 lệnh mỗi ngành tại cùng thời điểm
-        if (item.sector && activeSectors.has(item.sector)) {
+        // Chống dồn ngành: tối đa theo cấu hình người dùng (1..3 lệnh mỗi ngành)
+        if (item.sector && (sectorOrderCounts.get(item.sector) ?? 0) >= maxPerSector) {
           continue;
         }
 
@@ -1255,7 +1258,9 @@ export class ExecutionEngine {
             },
             config
           );
-          if (item.sector) activeSectors.add(item.sector);
+          if (item.sector) {
+            sectorOrderCounts.set(item.sector, (sectorOrderCounts.get(item.sector) ?? 0) + 1);
+          }
           if (item.direction === "LONG") activeLongs++;
           else activeShorts++;
         } catch (err) {

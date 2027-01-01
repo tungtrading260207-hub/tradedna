@@ -59,6 +59,7 @@ interface EngineConfig {
   minRiskRewardRatio: number;
   maxEntryDriftPct: number;
   maxRiskCapitalUsdt?: number;
+  maxOrdersPerSector?: number;
 }
 
 interface DbStats {
@@ -1174,6 +1175,23 @@ export default function App() {
                     />
                   </label>
                   <label className="space-y-1.5">
+                    <span className="text-muted-foreground">Tối đa lệnh trùng ngành (1–3)</span>
+                    <select
+                      value={draftConfig.maxOrdersPerSector ?? 1}
+                      onChange={(e) =>
+                        setDraftConfig({
+                          ...draftConfig,
+                          maxOrdersPerSector: Math.max(1, Math.min(3, Number(e.target.value))),
+                        })
+                      }
+                      className="w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground focus:border-primary focus:outline-none"
+                    >
+                      <option value={1}>1 lệnh / ngành (Chuẩn an toàn)</option>
+                      <option value={2}>2 lệnh / ngành</option>
+                      <option value={3}>3 lệnh / ngành (Tối đa)</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1.5">
                     <span className="text-muted-foreground">Kill-Switch lỗ ngày (%)</span>
                     <input
                       type="number"
@@ -1220,9 +1238,9 @@ export default function App() {
                       className="w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground focus:border-primary focus:outline-none"
                     />
                   </label>
-                  <label className="col-span-2 space-y-1.5">
+                  <label className="space-y-1.5">
                     <span className="text-muted-foreground">
-                      Trần vốn tính Risk tối đa (USDT) — <span className="text-sky-400">0 = theo tổng ví; nhập VD 500 để khóa trần không phình size khi có lãi</span>
+                      Trần vốn tính Risk tối đa (USDT) — <span className="text-sky-400">0 = theo tổng ví</span>
                     </span>
                     <input
                       type="number"
@@ -1290,6 +1308,7 @@ export default function App() {
                               ...draftConfig,
                               riskPct: rec.riskPct,
                               maxOpenPositions: rec.maxOpenPositions,
+                              maxOrdersPerSector: rec.maxOrdersPerSector,
                               dailyMaxDrawdownPct: rec.dailyMaxDrawdownPct,
                               minQuoteVolume24hUsdt: rec.minQuoteVolume24hUsdt,
                               maxRiskCapitalUsdt: Math.round(refBal),
@@ -1333,15 +1352,16 @@ export default function App() {
                     onClick={() => {
                       if (
                         !window.confirm(
-                          "Khôi phục toàn bộ thông số Quản trị Vốn & Bộ lọc về Mặc định chuẩn (Risk 2%, Tối đa 4 lệnh, Kill-Switch 6%, Vol 24h 15M, Xác suất 65%, R:R 1.5, Trần vốn 0, Chế độ PAPER, Tắt Auto)?"
+                          "Khôi phục toàn bộ thông số Quản trị Vốn & Bộ lọc về Mặc định chuẩn (Risk 2.5%, Tối đa 4 lệnh, 1 lệnh/ngành, Kill-Switch 8%, Vol 24h 3M, Xác suất 75%, R:R 1.5, Trần vốn 0, Chế độ PAPER, Tắt Auto)?"
                         )
                       ) {
                         return;
                       }
                       const defCfg: EngineConfig = {
-                        riskPct: 2,
+                        riskPct: 2.5,
                         maxOpenPositions: 4,
-                        dailyMaxDrawdownPct: 6,
+                        maxOrdersPerSector: 1,
+                        dailyMaxDrawdownPct: 8,
                         executionMode: "PAPER",
                         autoTradeEnabled: false,
                         minQuoteVolume24hUsdt: 3_000_000,

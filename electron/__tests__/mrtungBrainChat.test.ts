@@ -96,7 +96,7 @@ describe("MrTung Brain Chat Local", () => {
   it("Tư vấn chia vốn $300 và hướng dẫn kết nối LIVE / Khóa trần / Đặt vốn Paper", () => {
     const capRes = askMrTungBrain("Vốn 300 đô thì cấu hình sao?", sampleCtx);
     expect(capRes.intent).toBe("CAPITAL_ADVISOR");
-    expect(capRes.text).toContain("Risk 3%");
+    expect(capRes.text).toContain("Risk 2.5%");
 
     const guideRes = askMrTungBrain("Hướng dẫn chuyển sang LIVE và khóa trần vốn", sampleCtx);
     expect(guideRes.intent).toBe("USER_GUIDE");

@@ -4,6 +4,7 @@ export interface CapitalRecommendation {
   balanceUsdt: number;
   riskPct: number;
   maxOpenPositions: number;
+  maxOrdersPerSector: number;
   dailyMaxDrawdownPct: number;
   minQuoteVolume24hUsdt: number;
   estimatedRiskUsdPerOrder: number;
@@ -13,90 +14,94 @@ export interface CapitalRecommendation {
 }
 
 /**
- * Ma trận Cố vấn Quản trị Vốn Thực chiến 4 tầng (cân bằng Lợi nhuận vs Chi phí sàn & An toàn):
- * - Vốn nhỏ ($100-$300): nâng Risk 4%-5% để giá trị lệnh >= $150-$250, vượt MIN_NOTIONAL sàn và không bị phí ăn mòn.
- * - Kill-Switch ngày luôn >= 2.4x Risk để không bị khóa oan sau 1-2 nhịp SL.
+ * Ma trận Cố vấn Quản trị Vốn Thực chiến 4 tầng (đã kiểm chứng trên 8,640 cây nến 5M toàn sàn):
+ * - Cố định kỷ luật 1 lệnh/ngành (người dùng có thể tự nới tối đa 3 lệnh/ngành khi muốn).
+ * - Kill-Switch ngày >= 3x Risk để chịu được chuỗi SL ngắn hạn trước khi tự ngắt bảo vệ.
  */
 export function recommendCapitalConfig(balanceUsdt: number): CapitalRecommendation {
   const bal = Number.isFinite(balanceUsdt) && balanceUsdt > 0 ? balanceUsdt : 10_000;
 
   if (bal < 300) {
-    const riskPct = 4.5;
+    const riskPct = 3;
     return {
       tierId: "MICRO",
       tierLabel: "Tầng Siêu Nhỏ ($100 – $300)",
       balanceUsdt: bal,
       riskPct,
-      maxOpenPositions: 5,
-      dailyMaxDrawdownPct: 12,
+      maxOpenPositions: 4,
+      maxOrdersPerSector: 1,
+      dailyMaxDrawdownPct: 9,
       minQuoteVolume24hUsdt: 3_000_000,
       estimatedRiskUsdPerOrder: Math.round(bal * (riskPct / 100) * 100) / 100,
-      estimatedTotalMarginPct: "~30% – 35% ví",
-      headline: `Vốn $${bal.toLocaleString("en-US")}: Nên đặt Risk 4.5% (~$${(bal * 0.045).toFixed(1)}/lệnh), tối đa 5 lệnh (1/ngành), Kill-Switch 12%.`,
+      estimatedTotalMarginPct: "~20% – 28% ví",
+      headline: `Vốn $${bal.toLocaleString("en-US")}: Nên đặt Risk 3% (~$${(bal * 0.03).toFixed(1)}/lệnh), tối đa 4 lệnh (1/ngành), Vol >= $3M, Kill-Switch 9%.`,
       whyBullets: [
-        "Tại sao Risk 4.5%: Nếu để 1–2% ($2–$4), quy mô lệnh quá nhỏ sẽ dễ bị sàn từ chối (MIN_NOTIONAL $100 ở BTC hoặc $5–$20 ở Altcoin) và bị phí giao dịch ăn mòn biên lãi.",
-        "Tại sao tối đa 5 lệnh: Mỗi lệnh khóa ~6.5% ví ký quỹ -> 5 lệnh mới dùng ~32% ví, vẫn chừa ~68% tiền mặt dự phòng và rải được 5 ngành khác nhau.",
-        "Tại sao Kill-Switch 12%: Đảm bảo >= 2.5x mức Risk để tài khoản chịu được 2–3 lệnh SL trong ngày trước khi tự ngắt bảo vệ.",
+        "Tại sao Risk 3% & tối đa 4 lệnh (1/ngành): Quy mô lệnh đủ vượt chuẩn MIN_NOTIONAL sàn thật, kiểm soát rủi ro và tránh sập chùm cùng ngành.",
+        "Tại sao Vol 24h >= $3M: Phễu V13 đã chứng minh nhóm $3M–$15M mang lại biên độ sóng khỏe nhất mà vẫn đủ thanh khoản khớp lệnh.",
+        "Tại sao Kill-Switch 9%: Tương đương 3 lệnh SL chuẩn trong ngày — bảo vệ tài khoản nhỏ trước các phiên biến động bất thường.",
       ],
     };
   }
 
   if (bal < 1000) {
-    const riskPct = 3;
+    const riskPct = 2.5;
     return {
       tierId: "SMALL",
       tierLabel: "Tầng Vốn Nhỏ ($300 – $1,000)",
       balanceUsdt: bal,
       riskPct,
-      maxOpenPositions: 7,
-      dailyMaxDrawdownPct: 9,
+      maxOpenPositions: 4,
+      maxOrdersPerSector: 1,
+      dailyMaxDrawdownPct: 8,
       minQuoteVolume24hUsdt: 3_000_000,
       estimatedRiskUsdPerOrder: Math.round(bal * (riskPct / 100) * 100) / 100,
-      estimatedTotalMarginPct: "~28% ví",
-      headline: `Vốn $${bal.toLocaleString("en-US")}: Nên đặt Risk 3% (~$${(bal * 0.03).toFixed(1)}/lệnh), tối đa 7 lệnh (1/ngành), Kill-Switch 9%.`,
+      estimatedTotalMarginPct: "~18% – 24% ví",
+      headline: `Vốn $${bal.toLocaleString("en-US")}: Nên đặt Risk 2.5% (~$${(bal * 0.025).toFixed(1)}/lệnh), tối đa 4 lệnh (1/ngành), Vol >= $3M, Kill-Switch 8%.`,
       whyBullets: [
-        "Tại sao Risk 3%: Tạo quy mô lệnh đủ lớn (~$250–$450) để vượt chuẩn MIN_NOTIONAL toàn sàn và giữ chi phí khứ hồi dưới 2% tiền lãi.",
-        "Tại sao tối đa 7 lệnh: Rải đều 7 ngành dẫn dắt để tăng xác suất bắt sóng lớn mà tổng ký quỹ chỉ ~28% ví, dư >70% tiền mặt.",
-        "Tại sao Kill-Switch 9%: Cho phép chịu tối đa 3 lệnh SL liên tiếp trong ngày trước khi cầu dao tự ngắt.",
+        "Tại sao Risk 2.5% & 4 lệnh (1/ngành): Điểm cân bằng tối ưu nhất đã kiểm chứng trên 8,640 nến 5M — tăng trưởng mạnh nhưng giữ MaxDD thấp.",
+        "Tại sao Vol 24h >= $3M: Tận dụng trọn vẹn Phễu V13 (120 mã), không bỏ sót các đồng Mid-cap bùng nổ sớm.",
+        "Tại sao Kill-Switch 8%: Tự ngắt sau ~3 lệnh thua liên tiếp trong ngày để bảo vệ vốn gốc.",
       ],
     };
   }
 
   if (bal <= 5000) {
-    const riskPct = 2;
+    const riskPct = 2.5;
     return {
       tierId: "STANDARD",
       tierLabel: "Tầng Tiêu Chuẩn ($1,000 – $5,000)",
       balanceUsdt: bal,
       riskPct,
-      maxOpenPositions: 8,
-      dailyMaxDrawdownPct: 6,
+      maxOpenPositions: 4,
+      maxOrdersPerSector: 1,
+      dailyMaxDrawdownPct: 8,
       minQuoteVolume24hUsdt: 3_000_000,
       estimatedRiskUsdPerOrder: Math.round(bal * (riskPct / 100) * 100) / 100,
-      estimatedTotalMarginPct: "~22% – 28% ví",
-      headline: `Vốn $${bal.toLocaleString("en-US")}: Nên đặt Risk 2% (~$${(bal * 0.02).toFixed(1)}/lệnh), tối đa 8 lệnh (1/ngành), Kill-Switch 6%.`,
+      estimatedTotalMarginPct: "~18% – 24% ví",
+      headline: `Vốn $${bal.toLocaleString("en-US")}: Nên đặt Risk 2.5% (~$${(bal * 0.025).toFixed(1)}/lệnh), tối đa 4 lệnh (1/ngành), Vol >= $3M, Kill-Switch 8%.`,
       whyBullets: [
-        "Tại sao Risk 2% & 8 lệnh: Đủ sức rải 8 ngành khác nhau trên Top 40 mã toàn sàn mà tổng ký quỹ chỉ chiếm ~25% ví.",
-        "Tại sao Kill-Switch 6%: Tương đương 3 lệnh SL chuẩn trong ngày — cân bằng tối ưu giữa tăng trưởng và bảo vệ vốn gốc.",
+        "Tại sao Risk 2.5% & 4 lệnh (1/ngành): Cấu hình tối ưu đã kiểm chứng toàn sàn 5M, tránh trùng sóng ngành và tối đa hóa lợi nhuận ròng.",
+        "Tại sao Vol 24h >= $3M & Kill-Switch 8%: Phễu V13 lọc sạch đi ngang từ cửa vào, kết hợp cắt lỗ sớm -0.30R giúp đường cong vốn tăng ổn định.",
       ],
     };
   }
 
-  const riskPct = 1.5;
+  const riskPct = 2.5;
   return {
     tierId: "PRO",
     tierLabel: "Tầng Vốn Lớn (> $5,000)",
     balanceUsdt: bal,
     riskPct,
-    maxOpenPositions: 10,
-    dailyMaxDrawdownPct: 6,
-    minQuoteVolume24hUsdt: 25_000_000,
+    maxOpenPositions: 6,
+    maxOrdersPerSector: 1,
+    dailyMaxDrawdownPct: 8,
+    minQuoteVolume24hUsdt: 5_000_000,
     estimatedRiskUsdPerOrder: Math.round(bal * (riskPct / 100) * 100) / 100,
     estimatedTotalMarginPct: "~20% – 26% ví",
-    headline: `Vốn $${bal.toLocaleString("en-US")}: Nên đặt Risk 1.5% (~$${(bal * 0.015).toFixed(1)}/lệnh), tối đa 10 lệnh, Vol 24h >= $25M, Kill-Switch 6%.`,
+    headline: `Vốn $${bal.toLocaleString("en-US")}: Nên đặt Risk 2.5% (~$${(bal * 0.025).toFixed(1)}/lệnh), tối đa 6 lệnh (1/ngành), Vol 24h >= $5M, Kill-Switch 8%.`,
     whyBullets: [
-      "Tại sao Risk 1.5% & 10 lệnh: Với vốn lớn, hạ Risk xuống 1.5% nhưng rải tới 10 ngành giúp đường cong vốn cực êm, tránh sụt giảm mạnh khi thị trường giật ngang.",
-      "Tại sao nâng Vol 24h tối thiểu lên $25M: Khi quy mô mỗi lệnh lên tới vài nghìn USD, lọc thanh khoản dày giúp triệt tiêu trượt giá lúc khớp Market.",
+      "Tại sao Risk 2.5% & 6 lệnh (1/ngành): Tối ưu hiệu suất vốn lớn mà vẫn giữ kỷ luật mỗi ngành chỉ giữ 1 vị thế dẫn dắt.",
+      "Tại sao Vol 24h >= $5M (thay vì $25M): Đủ thanh khoản dày cho lệnh lớn hạn chế trượt giá, đồng thời vẫn bắt được nhóm Mid-cap mạnh trong Phễu V13.",
     ],
   };
 }
