@@ -183,4 +183,35 @@ describe("MrTung Brain Chat Local", () => {
     const sectorRes = askMrTungBrain("Ngành nào đang hút tiền mạnh?", sampleCtx);
     expect(sectorRes.intent).toBe("MARKET_SECTORS");
   });
+
+  it("Nhận diện và báo cáo kèo SCALP 1H·5M khi chưa có GOLDEN_TRIGGER", () => {
+    const scalpCtx: BrainFullContext = {
+      ...sampleCtx,
+      forecastItems: [
+        {
+          ...sampleCtx.forecastItems[0]!,
+          symbol: "SUIUSDT",
+          tier: "S-TIER",
+          score: 89,
+          direction: "LONG",
+          triggerState: "WATCHING",
+          lastPrice: 100,
+          suggestedEntry: 100,
+          stopLoss: 95,
+          takeProfit3: 108,
+          effectiveRRAtCurrentPrice: 1.6,
+          entryDriftPct: 0.2,
+          rsVsBtc24h: 2.8,
+          smartBias: 0.42,
+          tf1h: { bias: "LONG", probability: 90, expectedReturnPct: 8 },
+          tf5m: { bias: "LONG", probability: 78, expectedReturnPct: 2 },
+        },
+      ],
+    };
+    const res = askMrTungBrain("Kèo nào ngon nhất lúc này?", scalpCtx);
+    expect(res.intent).toBe("TOP_GOLDEN");
+    expect(res.text).toContain("SCALP 1H·5M");
+    expect(res.text).toContain("SUIUSDT");
+    expect(res.text).toContain("TP 1.8R");
+  });
 });

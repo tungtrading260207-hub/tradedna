@@ -1161,7 +1161,7 @@ export default function App() {
 
                 <div className="grid grid-cols-2 gap-4 text-xs">
                   <label className="space-y-1.5">
-                    <span className="text-muted-foreground">Rủi ro mỗi lệnh (%)</span>
+                    <span className="text-muted-foreground">Rủi ro mỗi lệnh Trend (%)</span>
                     <input
                       type="number"
                       step="0.25"
@@ -1362,6 +1362,9 @@ export default function App() {
                               riskPct: rec.riskPct,
                               maxOpenPositions: rec.maxOpenPositions,
                               maxOrdersPerSector: rec.maxOrdersPerSector,
+                              scalpEnabled: true,
+                              scalpMaxOpenPositions: 6,
+                              scalpRiskPct: 2.0,
                               dailyMaxDrawdownPct: rec.dailyMaxDrawdownPct,
                               minQuoteVolume24hUsdt: rec.minQuoteVolume24hUsdt,
                               maxRiskCapitalUsdt: Math.round(refBal),
@@ -1371,7 +1374,7 @@ export default function App() {
                               setConfig(saved);
                               setNotice({
                                 type: "ok",
-                                text: `Đã áp dụng cấu hình tối ưu cho vốn $${refBal.toLocaleString("en-US")} (Risk ${rec.riskPct}%, Max ${rec.maxOpenPositions} lệnh, Kill-Switch ${rec.dailyMaxDrawdownPct}%).`,
+                                text: `Đã áp dụng cấu hình tối ưu cho vốn $${refBal.toLocaleString("en-US")} (Trend: Risk ${rec.riskPct}% / Max ${rec.maxOpenPositions} | Scalp 1H·5M: Risk 2% / Max 6, Kill-Switch ${rec.dailyMaxDrawdownPct}%).`,
                               });
                             });
                           }}

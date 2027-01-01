@@ -25,6 +25,7 @@ export interface BrainForecastItem {
   fundingRatePct: number | null;
   takerBuyPct1h: number | null;
   rsVsBtc24h: number;
+  smartBias?: number;
 }
 
 export interface BrainMarketContext {
@@ -592,8 +593,20 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
     const golden = ctx.forecastItems.filter(
       (i) => i.triggerState === "GOLDEN_TRIGGER" || i.triggerState === "WAITING_PULLBACK"
     );
+    const scalpCandidates = ctx.forecastItems.filter((i) => {
+      if (i.triggerState !== "WATCHING" && i.triggerState !== "WAITING_PULLBACK") return false;
+      if (i.tier !== "S-TIER" && i.tier !== "A-TIER") return false;
+      if (i.direction === "NEUTRAL" || !i.tf5m || i.tf5m.bias !== i.direction) return false;
+      if (i.entryDriftPct > 1.2 || i.effectiveRRAtCurrentPrice < 1.1) return false;
+      const p1h = i.tf1h?.probability ?? 0;
+      const sb = i.smartBias ?? (i.takerBuyPct1h !== null ? (i.takerBuyPct1h - 50) / 25 : 0);
+      const rs = i.rsVsBtc24h ?? 0;
+      const stdOk = p1h >= 88 && (i.direction === "LONG" ? sb >= 0.35 && rs >= 2.0 : sb <= -0.35 && rs <= -2.0);
+      const rsOk = p1h >= 85 && (i.direction === "LONG" ? rs >= 3.0 && sb >= 0.25 : rs <= -3.0 && sb <= -0.25);
+      return stdOk || rsOk;
+    });
 
-    if (golden.length === 0) {
+    if (golden.length === 0 && scalpCandidates.length === 0) {
       const topWatch = ctx.forecastItems.slice(0, 3);
       const watchStr =
         topWatch.length > 0
@@ -607,27 +620,46 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
           ? [`Phân tích ${topWatch[0].symbol}`, "Ngành nào đang hút tiền mạnh?"]
           : ["Ngành nào đang hút tiền mạnh?"],
         text:
-          "Hiện tại **chưa có mã nào hội tụ đủ cả 3 khung 1D → 1H → 5M** ở trạng thái Kèo Vàng anh ạ. Em không khuyến khích vào bừa khi chưa đủ xác nhận.\n\n**Top mã đang theo dõi sát:**\n• " +
+          "Hiện tại **chưa có mã nào đạt chuẩn Kèo Vàng 3 khung (`TREND`) lẫn xung lực `SCALP 1H·5M`** anh ạ. Em không khuyến khích vào bừa khi chưa đủ xác nhận.\n\n**Top mã đang theo dõi sát:**\n• " +
           watchStr,
       };
     }
 
-    const topList = golden.slice(0, 4).map((g) => {
-      const liveP = ctx.livePrices[g.symbol]?.p ?? g.lastPrice;
-      const stateLabel = g.triggerState === "GOLDEN_TRIGGER" ? "🟢 VÀO NGAY" : "🟡 CHỜ HỒI";
-      return `• **${g.symbol}** [${g.tier} ${g.score}đ] — **${g.direction}** (${stateLabel})\n  Giá: \`${liveP}\` | Entry: \`${g.suggestedEntry}\` | SL: \`${g.stopLoss}\` | TP3: \`${g.takeProfit3}\` (R:R 1:${g.riskRewardRatio} • ${g.optimalLeverage}x)\n  *Lý do:* ${g.triggerReason}`;
-    });
+    const parts: string[] = [];
+    if (golden.length > 0) {
+      const topList = golden.slice(0, 4).map((g) => {
+        const liveP = ctx.livePrices[g.symbol]?.p ?? g.lastPrice;
+        const stateLabel = g.triggerState === "GOLDEN_TRIGGER" ? "🟢 VÀO NGAY" : "🟡 CHỜ HỒI";
+        return `• **${g.symbol}** [${g.tier} ${g.score}đ] — **${g.direction}** (${stateLabel})\n  Giá: \`${liveP}\` | Entry: \`${g.suggestedEntry}\` | SL: \`${g.stopLoss}\` | TP3: \`${g.takeProfit3}\` (R:R 1:${g.riskRewardRatio} • ${g.optimalLeverage}x)\n  *Lý do:* ${g.triggerReason}`;
+      });
+      parts.push(`**Top Kèo Vàng 3 khung (Nhánh TREND):**\n\n${topList.join("\n\n")}`);
+    }
+    if (scalpCandidates.length > 0) {
+      const scalpList = scalpCandidates.slice(0, 4).map((s) => {
+        const liveP = ctx.livePrices[s.symbol]?.p ?? s.lastPrice;
+        const slDist = Math.abs(liveP - s.stopLoss);
+        const tp18 = s.direction === "LONG" ? liveP + slDist * 1.8 : liveP - slDist * 1.8;
+        const tp18Str = tp18 >= 10 ? tp18.toFixed(3) : Number(tp18.toPrecision(5));
+        return `• **${s.symbol}** [${s.tier} ${s.score}đ] — **${s.direction}** (⚡ SCALP 1H·5M)\n  Giá: \`${liveP}\` | SL: \`${s.stopLoss}\` | TP 1.8R: \`${tp18Str}\` (1H ${Math.round(s.tf1h.probability)}% • RS ${s.rsVsBtc24h >= 0 ? "+" : ""}${s.rsVsBtc24h.toFixed(1)}%)`;
+      });
+      parts.push(
+        golden.length === 0
+          ? `Hiện chưa có Kèo Vàng 3 khung (\`TREND\`), nhưng nhánh song hành **\`SCALP 1H·5M\`** đang có kèo đạt chuẩn xung lực:\n\n${scalpList.join("\n\n")}`
+          : `**Kèo Xung Lực (Nhánh SCALP 1H·5M — TP 1.8R):**\n\n${scalpList.join("\n\n")}`
+      );
+    }
 
+    const primary = golden[0] ?? scalpCandidates[0]!;
     return {
       intent: "TOP_GOLDEN",
-      resolvedSymbol: golden[0].symbol,
-      resolvedSector: golden[0].sector,
+      resolvedSymbol: primary.symbol,
+      resolvedSector: primary.sector,
       followUpSuggestions: [
-        `Giải thích sâu dòng tiền ${golden[0].symbol}`,
-        `Cách chốt lời & dời SL ${golden[0].symbol}?`,
+        `Giải thích sâu dòng tiền ${primary.symbol}`,
+        `Cách chốt lời & dời SL ${primary.symbol}?`,
         "Kiểm tra các lệnh đang mở",
       ],
-      text: `Dạ, đây là **Top Kèo Vàng** đang đạt chuẩn đồng pha đa khung lúc này ạ:\n\n${topList.join("\n\n")}`,
+      text: parts.join("\n\n"),
     };
   }
 
