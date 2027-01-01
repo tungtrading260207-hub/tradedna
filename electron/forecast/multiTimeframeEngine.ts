@@ -58,6 +58,8 @@ export interface ForecastRankingItem {
   isSuper?: boolean;
   smartBias?: number;
   pocPrice?: number;
+  volSpike5m?: number;
+  ret1hPct5m?: number;
   updatedAt: number;
 }
 
@@ -325,11 +327,27 @@ export class MultiTimeframeForecastEngine {
           ? this.runWithCache(asset.symbol, "5m", rb5m, 30, isPriority ? 0 : 60_000, now, 0.35, rb1h)
           : null;
 
+      let volSpike5m = 1.0;
+      let ret1hPct5m = 0;
+      if (rb5m && rb5m.size >= 21) {
+        const recent5m = rb5m.toArray().slice(-21);
+        const last5m = recent5m[recent5m.length - 1]!;
+        const prev20 = recent5m.slice(0, 20);
+        const avgVol = prev20.reduce((s, b) => s + b.volume, 0) / prev20.length;
+        if (avgVol > 0) volSpike5m = Math.min(3, Math.log1p(last5m.volume / avgVol));
+        const base1h = recent5m[Math.max(0, recent5m.length - 13)]!;
+        if (base1h.close > 0) {
+          ret1hPct5m = Math.max(-10, Math.min(10, ((last5m.close - base1h.close) / base1h.close) * 100));
+        }
+      }
+
       const item = this.buildRankingItem({
         asset,
         ana1d,
         ana1h,
         ana5m,
+        volSpike5m,
+        ret1hPct5m,
         config: params.config,
         sectorInfo: sectorMap.get(asset.sector),
         now,
@@ -605,11 +623,13 @@ export class MultiTimeframeForecastEngine {
     ana1d: CachedTfAnalysis;
     ana1h: CachedTfAnalysis;
     ana5m: CachedTfAnalysis | null;
+    volSpike5m?: number;
+    ret1hPct5m?: number;
     config: RiskAndEngineConfig;
     sectorInfo?: SectorSummary;
     now: number;
   }): ForecastRankingItem {
-    const { asset, ana1d, ana1h, ana5m, config, sectorInfo, now } = params;
+    const { asset, ana1d, ana1h, ana5m, volSpike5m = 1.0, ret1hPct5m = 0, config, sectorInfo, now } = params;
     const curPrice = asset.lastPrice;
     const direction: DirectionBias = ana1h.summary.bias;
     const isLong = direction !== "SHORT";
@@ -923,6 +943,8 @@ export class MultiTimeframeForecastEngine {
       rsVsBtc24h: asset.rsVsBtc24h,
       smartBias: Math.round(smartBias * 1000) / 1000,
       pocPrice: ana1h.pocPrice > 0 ? smartRound(ana1h.pocPrice, curPrice) : 0,
+      volSpike5m: Math.round(volSpike5m * 1000) / 1000,
+      ret1hPct5m: Math.round(ret1hPct5m * 1000) / 1000,
       updatedAt: now,
     };
   }

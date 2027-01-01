@@ -63,6 +63,7 @@ interface EngineConfig {
   scalpEnabled?: boolean;
   scalpMaxOpenPositions?: number;
   scalpRiskPct?: number;
+  metaLabelingEnabled?: boolean;
 }
 
 interface DbStats {
@@ -1227,6 +1228,19 @@ export default function App() {
                       Bật nhánh song hành Momentum Scalp 1H·5M (Slot riêng, TP 1.8R, 1/ngành)
                     </span>
                   </label>
+                  <label className="flex items-center gap-2 sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={draftConfig.metaLabelingEnabled !== false}
+                      onChange={(e) =>
+                        setDraftConfig({ ...draftConfig, metaLabelingEnabled: e.target.checked })
+                      }
+                      className="h-4 w-4 accent-emerald-400"
+                    />
+                    <span className="text-[11px] font-semibold text-emerald-400">
+                      Bật AI Meta-Labeling tự điều chỉnh Bet Size (0.50x–1.35x theo xác suất thắng)
+                    </span>
+                  </label>
                   <label className="space-y-1.5">
                     <span className="text-muted-foreground">Tối đa lệnh trùng ngành (1–3)</span>
                     <select
@@ -1365,6 +1379,7 @@ export default function App() {
                               scalpEnabled: true,
                               scalpMaxOpenPositions: 6,
                               scalpRiskPct: 2.0,
+                              metaLabelingEnabled: true,
                               dailyMaxDrawdownPct: rec.dailyMaxDrawdownPct,
                               minQuoteVolume24hUsdt: rec.minQuoteVolume24hUsdt,
                               maxRiskCapitalUsdt: Math.round(refBal),
@@ -1420,6 +1435,7 @@ export default function App() {
                         scalpEnabled: true,
                         scalpMaxOpenPositions: 6,
                         scalpRiskPct: 2.0,
+                        metaLabelingEnabled: true,
                         dailyMaxDrawdownPct: 8,
                         executionMode: "PAPER",
                         autoTradeEnabled: false,
@@ -2637,17 +2653,20 @@ export default function App() {
                           let entryFeeText = "";
                           let isBeMoved = false;
                           let orderStrategy: "TREND" | "SCALP" = "TREND";
+                          let orderMetaScale: number | null = null;
                           try {
                             const m = JSON.parse(o.metaJson) as {
                               liqPrice?: number;
                               entryFeeUsd?: number;
                               breakevenMoved?: boolean;
                               strategyType?: string;
+                              metaScale?: number;
                             };
                             if (m.liqPrice) liqPriceVal = m.liqPrice;
                             if (m.entryFeeUsd !== undefined) entryFeeText = `Phí mở: $${m.entryFeeUsd.toFixed(2)}`;
                             isBeMoved = Boolean(m.breakevenMoved);
                             if (m.strategyType === "SCALP") orderStrategy = "SCALP";
+                            if (typeof m.metaScale === "number" && m.metaScale !== 1) orderMetaScale = m.metaScale;
                           } catch {
                             // ignore
                           }
@@ -2721,6 +2740,11 @@ export default function App() {
                                 >
                                   {orderStrategy === "SCALP" ? "SCALP" : "TREND"}
                                 </span>
+                                {orderMetaScale !== null && (
+                                  <span className="ml-1 rounded border border-emerald-400/50 bg-transparent px-1 py-0.5 font-mono text-[9px] font-bold text-emerald-400">
+                                    x{orderMetaScale.toFixed(2)}
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[10px] text-muted-foreground">
                                 Mở lúc: {formatTime(o.createdAt)}{" "}

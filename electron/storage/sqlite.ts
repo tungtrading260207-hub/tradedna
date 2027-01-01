@@ -17,6 +17,7 @@ export interface RiskAndEngineConfig {
   scalpEnabled?: boolean;
   scalpMaxOpenPositions?: number;
   scalpRiskPct?: number;
+  metaLabelingEnabled?: boolean;
 }
 
 export const DEFAULT_ENGINE_CONFIG: RiskAndEngineConfig = {
@@ -34,6 +35,7 @@ export const DEFAULT_ENGINE_CONFIG: RiskAndEngineConfig = {
   scalpEnabled: true,
   scalpMaxOpenPositions: 6,
   scalpRiskPct: 2.0,
+  metaLabelingEnabled: true,
 };
 
 export interface CandleRow {
@@ -229,6 +231,7 @@ export class LocalDatabase {
       scalpEnabled: partial.scalpEnabled ?? current.scalpEnabled ?? true,
       scalpMaxOpenPositions: Math.round(clampNumber(partial.scalpMaxOpenPositions ?? current.scalpMaxOpenPositions ?? 6, 0, 10)),
       scalpRiskPct: clampNumber(partial.scalpRiskPct ?? current.scalpRiskPct ?? 2.0, 0.5, 5),
+      metaLabelingEnabled: partial.metaLabelingEnabled ?? current.metaLabelingEnabled ?? true,
     };
 
     const stmt = this.db.prepare(`

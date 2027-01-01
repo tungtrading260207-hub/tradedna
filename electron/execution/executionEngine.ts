@@ -8,6 +8,13 @@ import {
   type AccountVerifyResult,
   type BinanceTradeCredentials,
 } from "./binanceTradeClient";
+import {
+  buildCoreMetaFeatures,
+  computeMetaBetScale,
+  META_FEATURE_COUNT,
+  OnlineMetaLabeler,
+  type MetaLabeledSample,
+} from "./metaLabeler";
 
 export interface ExecutionSnapshot {
   mode: "PAPER" | "LIVE";
@@ -51,6 +58,9 @@ export interface PlaceOrderInput {
   isManualTerminal?: boolean;
   isSuper?: boolean;
   strategyType?: "TREND" | "SCALP";
+  metaScale?: number;
+  metaProb?: number;
+  metaFeatures?: number[];
   reason?: string;
 }
 
@@ -648,7 +658,12 @@ export class ExecutionEngine {
         : input.isSuper
         ? Math.min(5, config.riskPct * 1.5)
         : config.riskPct;
-    const effectiveRiskPct = lossStreak >= 3 ? configuredRiskPct * 0.5 : configuredRiskPct;
+    const metaScale =
+      typeof input.metaScale === "number" && Number.isFinite(input.metaScale) && input.metaScale > 0
+        ? Math.max(0.5, Math.min(1.5, input.metaScale))
+        : 1.0;
+    const baseAfterStreak = lossStreak >= 3 ? configuredRiskPct * 0.5 : configuredRiskPct;
+    const effectiveRiskPct = Math.min(configuredRiskPct * 1.5, baseAfterStreak * metaScale);
     const riskUsd = snap.effectiveRiskCapitalUsdt * (effectiveRiskPct / 100);
     if (input.entryPrice <= 0) {
       throw new Error("Giá vào lệnh không hợp lệ.");
@@ -889,6 +904,9 @@ export class ExecutionEngine {
         orderType: input.orderType,
         sector: input.sector,
         strategyType,
+        metaScale,
+        metaProb: typeof input.metaProb === "number" ? Math.round(input.metaProb * 1000) / 1000 : undefined,
+        metaFeatures: Array.isArray(input.metaFeatures) ? input.metaFeatures : undefined,
         isManualTerminal: Boolean(input.isManualTerminal),
         reason: input.reason ?? "Thủ công 1-Click",
         liqPrice,
@@ -1235,6 +1253,29 @@ export class ExecutionEngine {
       const maxPerDirection = Math.max(2, Math.ceil(config.maxOpenPositions * 0.75));
       const cooldownMs = 6 * 3600_000;
 
+      // Huấn luyện Online Meta-Labeler (Rolling 100 lệnh gần nhất có đủ 7 đặc trưng; <30 dùng Cold-Start Prior)
+      const metaEnabled = config.metaLabelingEnabled !== false;
+      const metaLabeler = new OnlineMetaLabeler();
+      if (metaEnabled) {
+        const closedPool = this.db.getOrders(150).filter((o) => o.status === "CLOSED");
+        const samples: MetaLabeledSample[] = [];
+        for (const co of closedPool) {
+          const meta = safeParseJson(co.metaJson) as { metaFeatures?: unknown; closeReason?: string };
+          if (meta.closeReason === "EMERGENCY_CLOSE_SL_TP_FAILED") continue;
+          if (
+            Array.isArray(meta.metaFeatures) &&
+            meta.metaFeatures.length === META_FEATURE_COUNT &&
+            meta.metaFeatures.every((v) => typeof v === "number" && Number.isFinite(v))
+          ) {
+            samples.push({ x: meta.metaFeatures as number[], y: co.pnl > 0 ? 1 : 0 });
+            if (samples.length >= 100) break;
+          }
+        }
+        if (samples.length >= 30) {
+          metaLabeler.fit(samples.reverse());
+        }
+      }
+
       // PASS 1: Nhánh Trend Cốt lõi (GOLDEN_TRIGGER 1D -> 1H -> 5M)
       for (const item of forecast.items) {
         if (item.triggerState !== "GOLDEN_TRIGGER") continue;
@@ -1280,6 +1321,18 @@ export class ExecutionEngine {
           continue;
         }
 
+        const metaFeatures = buildCoreMetaFeatures({
+          item,
+          btcSideway,
+          openOrdersCount: activeSymbols.size,
+        });
+        const metaProb = metaEnabled ? metaLabeler.predictProb(metaFeatures) : undefined;
+        const metaScale = metaEnabled && metaProb !== undefined ? computeMetaBetScale(metaProb, 0.5, 1.35) : 1.0;
+        const metaSuffix =
+          metaEnabled && metaProb !== undefined
+            ? ` · AI ${Math.round(metaProb * 100)}% (x${metaScale.toFixed(2)})`
+            : "";
+
         try {
           await this.placeOrder(
             {
@@ -1294,7 +1347,10 @@ export class ExecutionEngine {
               orderType: "MARKET",
               isSuper: Boolean(item.isSuper),
               strategyType: "TREND",
-              reason: `Full-Auto TREND (${item.tier} ${item.score}đ${item.isSuper ? " · Siêu Kèo" : ""})`,
+              metaScale,
+              metaProb,
+              metaFeatures,
+              reason: `Full-Auto TREND (${item.tier} ${item.score}đ${item.isSuper ? " · Siêu Kèo" : ""}${metaSuffix})`,
             },
             config
           );
@@ -1389,6 +1445,17 @@ export class ExecutionEngine {
           const scalpTp =
             item.direction === "LONG" ? livePrice + slDist * 1.8 : livePrice - slDist * 1.8;
           const tag = isRsBreakScalp && !isStdScalp ? "RS-Break" : "Chuẩn 1H·5M";
+          const metaFeatures = buildCoreMetaFeatures({
+            item,
+            btcSideway,
+            openOrdersCount: activeSymbols.size,
+          });
+          const metaProb = metaEnabled ? metaLabeler.predictProb(metaFeatures) : undefined;
+          const metaScale = metaEnabled && metaProb !== undefined ? computeMetaBetScale(metaProb, 0.5, 1.35) : 1.0;
+          const metaSuffix =
+            metaEnabled && metaProb !== undefined
+              ? ` · AI ${Math.round(metaProb * 100)}% (x${metaScale.toFixed(2)})`
+              : "";
 
           try {
             await this.placeOrder(
@@ -1402,7 +1469,10 @@ export class ExecutionEngine {
                 leverage: item.optimalLeverage,
                 orderType: "MARKET",
                 strategyType: "SCALP",
-                reason: `Full-Auto SCALP (${tag} · 1H ${Math.round(p1h)}% · TP 1.8R)`,
+                metaScale,
+                metaProb,
+                metaFeatures,
+                reason: `Full-Auto SCALP (${tag} · 1H ${Math.round(p1h)}% · TP 1.8R${metaSuffix})`,
               },
               config
             );

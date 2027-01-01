@@ -1567,8 +1567,14 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
       expect(pepe).toBeDefined();
       // Entry 100, SL 95 (dist = 5) -> TP 1.8R = 100 + 5 * 1.8 = 109
       expect(sui.tpPrice).toBeCloseTo(109, 4);
-      expect(sui.riskPct).toBe(2.0);
-      expect(JSON.parse(sui.metaJson).strategyType).toBe("SCALP");
+      // Meta-Labeling Cold-Start Prior tự chỉnh Bet Size (không làm vỡ tỷ lệ gốc quá 1.5x)
+      expect(sui.riskPct).toBeGreaterThan(1.0);
+      expect(sui.riskPct).toBeLessThanOrEqual(3.0);
+      const suiMeta = JSON.parse(sui.metaJson);
+      expect(suiMeta.strategyType).toBe("SCALP");
+      expect(Array.isArray(suiMeta.metaFeatures)).toBe(true);
+      expect(suiMeta.metaFeatures.length).toBe(7);
+      expect(typeof suiMeta.metaScale).toBe("number");
       expect(snap.openOrders.some((o) => o.symbol === "APTUSDT")).toBe(false);
       expect(snap.openOrders.some((o) => o.symbol === "DOGEUSDT")).toBe(false);
     } finally {
