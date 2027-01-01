@@ -14,6 +14,9 @@ export interface RiskAndEngineConfig {
   maxEntryDriftPct: number;
   maxRiskCapitalUsdt?: number;
   maxOrdersPerSector?: number;
+  scalpEnabled?: boolean;
+  scalpMaxOpenPositions?: number;
+  scalpRiskPct?: number;
 }
 
 export const DEFAULT_ENGINE_CONFIG: RiskAndEngineConfig = {
@@ -28,6 +31,9 @@ export const DEFAULT_ENGINE_CONFIG: RiskAndEngineConfig = {
   maxEntryDriftPct: 1.2,
   maxRiskCapitalUsdt: 0,
   maxOrdersPerSector: 1,
+  scalpEnabled: true,
+  scalpMaxOpenPositions: 6,
+  scalpRiskPct: 2.0,
 };
 
 export interface CandleRow {
@@ -220,6 +226,9 @@ export class LocalDatabase {
       minRiskRewardRatio: clampNumber(partial.minRiskRewardRatio ?? current.minRiskRewardRatio, 1.0, 10),
       maxEntryDriftPct: clampNumber(partial.maxEntryDriftPct ?? current.maxEntryDriftPct, 0.2, 5),
       maxOrdersPerSector: Math.round(clampNumber(partial.maxOrdersPerSector ?? current.maxOrdersPerSector ?? 1, 1, 3)),
+      scalpEnabled: partial.scalpEnabled ?? current.scalpEnabled ?? true,
+      scalpMaxOpenPositions: Math.round(clampNumber(partial.scalpMaxOpenPositions ?? current.scalpMaxOpenPositions ?? 6, 0, 10)),
+      scalpRiskPct: clampNumber(partial.scalpRiskPct ?? current.scalpRiskPct ?? 2.0, 0.5, 5),
     };
 
     const stmt = this.db.prepare(`

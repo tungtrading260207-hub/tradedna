@@ -60,6 +60,9 @@ interface EngineConfig {
   maxEntryDriftPct: number;
   maxRiskCapitalUsdt?: number;
   maxOrdersPerSector?: number;
+  scalpEnabled?: boolean;
+  scalpMaxOpenPositions?: number;
+  scalpRiskPct?: number;
 }
 
 interface DbStats {
@@ -256,6 +259,10 @@ interface ExecutionSnapshot {
   activeCount: number;
   pendingCount: number;
   maxOpenPositions: number;
+  trendOpenCount?: number;
+  scalpOpenCount?: number;
+  scalpMaxOpenPositions?: number;
+  scalpEnabled?: boolean;
   winRatePct: number;
   totalClosedTrades: number;
   openOrders: OrderRecord[];
@@ -961,10 +968,10 @@ export default function App() {
                     <ShieldCheck className="h-4 w-4 text-primary" />
                   </div>
                   <div className="mt-2 text-xl font-bold text-primary">
-                    {config?.riskPct ?? 2}% / Lệnh
+                    {config?.riskPct ?? 2.5}% <span className="text-xs font-normal text-sky-400">({config?.scalpEnabled === false ? "Scalp Tắt" : `Scalp ${config?.scalpRiskPct ?? 2}%`})</span>
                   </div>
                   <div className="mt-1.5 text-[11px] text-muted-foreground">
-                    Tối đa {config?.maxOpenPositions ?? 5} vị thế • Kill-Switch {config?.dailyMaxDrawdownPct ?? 6}%
+                    Trend {config?.maxOpenPositions ?? 4} + Scalp {config?.scalpEnabled === false ? 0 : (config?.scalpMaxOpenPositions ?? 6)} lệnh • Kill-Switch {config?.dailyMaxDrawdownPct ?? 8}%
                   </div>
                 </div>
 
@@ -1164,7 +1171,7 @@ export default function App() {
                     />
                   </label>
                   <label className="space-y-1.5">
-                    <span className="text-muted-foreground">Số lệnh mở tối đa</span>
+                    <span className="text-muted-foreground">Số lệnh mở tối đa (Trend)</span>
                     <input
                       type="number"
                       value={draftConfig.maxOpenPositions}
@@ -1173,6 +1180,52 @@ export default function App() {
                       }
                       className="w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground focus:border-primary focus:outline-none"
                     />
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="text-muted-foreground">Số lệnh Scalp tối đa (1H·5M)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={10}
+                      value={draftConfig.scalpMaxOpenPositions ?? 6}
+                      onChange={(e) =>
+                        setDraftConfig({
+                          ...draftConfig,
+                          scalpMaxOpenPositions: Math.max(0, Math.min(10, Number(e.target.value))),
+                        })
+                      }
+                      className="w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground focus:border-primary focus:outline-none"
+                    />
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="text-muted-foreground">Rủi ro lệnh Scalp (%)</span>
+                    <input
+                      type="number"
+                      step="0.25"
+                      min={0.5}
+                      max={5}
+                      value={draftConfig.scalpRiskPct ?? 2.0}
+                      onChange={(e) =>
+                        setDraftConfig({
+                          ...draftConfig,
+                          scalpRiskPct: Math.max(0.5, Math.min(5, Number(e.target.value))),
+                        })
+                      }
+                      className="w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground focus:border-primary focus:outline-none"
+                    />
+                  </label>
+                  <label className="flex items-center gap-2 pt-5 sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={draftConfig.scalpEnabled !== false}
+                      onChange={(e) =>
+                        setDraftConfig({ ...draftConfig, scalpEnabled: e.target.checked })
+                      }
+                      className="h-4 w-4 accent-sky-400"
+                    />
+                    <span className="text-[11px] font-semibold text-sky-400">
+                      Bật nhánh song hành Momentum Scalp 1H·5M (Slot riêng, TP 1.8R, 1/ngành)
+                    </span>
                   </label>
                   <label className="space-y-1.5">
                     <span className="text-muted-foreground">Tối đa lệnh trùng ngành (1–3)</span>
@@ -1352,7 +1405,7 @@ export default function App() {
                     onClick={() => {
                       if (
                         !window.confirm(
-                          "Khôi phục toàn bộ thông số Quản trị Vốn & Bộ lọc về Mặc định chuẩn (Risk 2.5%, Tối đa 4 lệnh, 1 lệnh/ngành, Kill-Switch 8%, Vol 24h 3M, Xác suất 75%, R:R 1.5, Trần vốn 0, Chế độ PAPER, Tắt Auto)?"
+                          "Khôi phục toàn bộ thông số Quản trị Vốn & Bộ lọc về Mặc định chuẩn (Trend: Risk 2.5%, Tối đa 4 lệnh | Scalp 1H·5M: Bật, Risk 2.0%, Tối đa 6 lệnh | 1 lệnh/ngành, Kill-Switch 8%, Vol 24h 3M, Xác suất 75%, R:R 1.5, Trần vốn 0, Chế độ PAPER, Tắt Auto)?"
                         )
                       ) {
                         return;
@@ -1361,6 +1414,9 @@ export default function App() {
                         riskPct: 2.5,
                         maxOpenPositions: 4,
                         maxOrdersPerSector: 1,
+                        scalpEnabled: true,
+                        scalpMaxOpenPositions: 6,
+                        scalpRiskPct: 2.0,
                         dailyMaxDrawdownPct: 8,
                         executionMode: "PAPER",
                         autoTradeEnabled: false,
@@ -2491,11 +2547,15 @@ export default function App() {
                   </div>
                   <div className="mt-1 text-xl font-bold text-sky-400">
                     {(executionSnap?.activeCount ?? 0) + (executionSnap?.pendingCount ?? 0)} /{" "}
-                    {executionSnap?.maxOpenPositions ?? 5}{" "}
+                    {(executionSnap?.maxOpenPositions ?? 4) +
+                      (executionSnap?.scalpEnabled === false ? 0 : (executionSnap?.scalpMaxOpenPositions ?? 6))}{" "}
                     <span className="text-sm text-emerald-400">({executionSnap?.winRatePct ?? 0}% Win)</span>
                   </div>
                   <div className="mt-1 text-[10px] text-muted-foreground">
-                    Đang chạy: {executionSnap?.activeCount ?? 0} • Đã chốt: {executionSnap?.totalClosedTrades ?? 0}
+                    Trend {executionSnap?.trendOpenCount ?? 0}/{executionSnap?.maxOpenPositions ?? 4} • Scalp{" "}
+                    {executionSnap?.scalpOpenCount ?? 0}/
+                    {executionSnap?.scalpEnabled === false ? 0 : (executionSnap?.scalpMaxOpenPositions ?? 6)} • Đã chốt:{" "}
+                    {executionSnap?.totalClosedTrades ?? 0}
                   </div>
                   {(executionSnap?.openOrders ?? []).length > 0 && (() => {
                     const orders = executionSnap?.openOrders ?? [];
@@ -2573,15 +2633,18 @@ export default function App() {
                           let liqPriceVal = 0;
                           let entryFeeText = "";
                           let isBeMoved = false;
+                          let orderStrategy: "TREND" | "SCALP" = "TREND";
                           try {
                             const m = JSON.parse(o.metaJson) as {
                               liqPrice?: number;
                               entryFeeUsd?: number;
                               breakevenMoved?: boolean;
+                              strategyType?: string;
                             };
                             if (m.liqPrice) liqPriceVal = m.liqPrice;
                             if (m.entryFeeUsd !== undefined) entryFeeText = `Phí mở: $${m.entryFeeUsd.toFixed(2)}`;
                             isBeMoved = Boolean(m.breakevenMoved);
+                            if (m.strategyType === "SCALP") orderStrategy = "SCALP";
                           } catch {
                             // ignore
                           }
@@ -2645,6 +2708,15 @@ export default function App() {
                                   }`}
                                 >
                                   {o.side}
+                                </span>{" "}
+                                <span
+                                  className={`rounded border px-1 py-0.5 font-mono text-[9px] font-bold bg-transparent ${
+                                    orderStrategy === "SCALP"
+                                      ? "border-sky-400/60 text-sky-400"
+                                      : "border-amber-400/60 text-amber-400"
+                                  }`}
+                                >
+                                  {orderStrategy === "SCALP" ? "SCALP" : "TREND"}
                                 </span>
                               </div>
                               <div className="text-[10px] text-muted-foreground">
@@ -2766,10 +2838,12 @@ export default function App() {
                       {(executionSnap?.closedOrders ?? []).map((o) => {
                         let exitPrice: number | undefined;
                         let closeReasonText = "";
+                        let closedStrategy: "TREND" | "SCALP" = "TREND";
                         try {
-                          const m = JSON.parse(o.metaJson) as { exitPrice?: number; closeReason?: string };
+                          const m = JSON.parse(o.metaJson) as { exitPrice?: number; closeReason?: string; strategyType?: string };
                           exitPrice = m.exitPrice;
                           closeReasonText = m.closeReason ?? "";
+                          if (m.strategyType === "SCALP") closedStrategy = "SCALP";
                         } catch {
                           // ignore
                         }
@@ -2810,6 +2884,15 @@ export default function App() {
                             </button>{" "}
                             <span className={o.side === "LONG" ? "text-emerald-400" : "text-rose-400"}>
                               {o.side}
+                            </span>{" "}
+                            <span
+                              className={`rounded border px-1 py-0.5 font-mono text-[9px] font-bold bg-transparent ${
+                                closedStrategy === "SCALP"
+                                  ? "border-sky-400/60 text-sky-400"
+                                  : "border-amber-400/60 text-amber-400"
+                              }`}
+                            >
+                              {closedStrategy === "SCALP" ? "SCALP" : "TREND"}
                             </span>
                           </td>
                           <td className="py-2 pr-3 text-[11px] text-muted-foreground">

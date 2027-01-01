@@ -27,6 +27,10 @@ export interface ExecutionSnapshot {
   activeCount: number;
   pendingCount: number;
   maxOpenPositions: number;
+  trendOpenCount: number;
+  scalpOpenCount: number;
+  scalpMaxOpenPositions: number;
+  scalpEnabled: boolean;
   winRatePct: number;
   totalClosedTrades: number;
   openOrders: OrderRecord[];
@@ -46,6 +50,7 @@ export interface PlaceOrderInput {
   customQty?: number;
   isManualTerminal?: boolean;
   isSuper?: boolean;
+  strategyType?: "TREND" | "SCALP";
   reason?: string;
 }
 
@@ -540,6 +545,10 @@ export class ExecutionEngine {
     const wins = settled.filter((o) => o.pnl > 0).length;
     const winRatePct = settled.length > 0 ? Math.round((wins / settled.length) * 1000) / 10 : 0;
 
+    const scalpOpenCount = openOrders.filter((o) => safeParseJson(o.metaJson).strategyType === "SCALP").length;
+    const trendOpenCount = openOrders.length - scalpOpenCount;
+    const scalpMaxOpenPositions = Math.max(0, Math.min(10, Math.round(config.scalpMaxOpenPositions ?? 6)));
+
     return {
       mode: config.executionMode,
       autoTradeEnabled: config.autoTradeEnabled,
@@ -558,6 +567,10 @@ export class ExecutionEngine {
       activeCount: openOrders.filter((o) => o.status === "ACTIVE").length,
       pendingCount: openOrders.filter((o) => o.status === "PENDING").length,
       maxOpenPositions: config.maxOpenPositions,
+      trendOpenCount,
+      scalpOpenCount,
+      scalpMaxOpenPositions,
+      scalpEnabled: config.scalpEnabled !== false,
       winRatePct,
       totalClosedTrades: settled.length,
       openOrders,
@@ -597,9 +610,18 @@ export class ExecutionEngine {
       );
     }
 
-    // 2. Lá chắn số vị thế tối đa
-    if (snap.openOrders.length >= config.maxOpenPositions) {
-      throw new Error(`Đã đạt giới hạn ${config.maxOpenPositions} lệnh mở/chờ đồng thời.`);
+    const strategyType: "TREND" | "SCALP" = input.strategyType === "SCALP" ? "SCALP" : "TREND";
+
+    // 2. Lá chắn số vị thế tối đa (Tách quota độc lập giữa nhánh Trend và nhánh Scalp 1H·5M)
+    if (strategyType === "SCALP") {
+      if (snap.scalpMaxOpenPositions <= 0) {
+        throw new Error("Nhánh Scalp 1H·5M đang giới hạn 0 lệnh.");
+      }
+      if (snap.scalpOpenCount >= snap.scalpMaxOpenPositions) {
+        throw new Error(`Đã đạt giới hạn ${snap.scalpMaxOpenPositions} lệnh nhánh Scalp 1H·5M.`);
+      }
+    } else if (snap.trendOpenCount >= config.maxOpenPositions) {
+      throw new Error(`Đã đạt giới hạn ${config.maxOpenPositions} lệnh mở/chờ đồng thời (Nhánh Trend).`);
     }
 
     // 3. Chống trùng mã
@@ -620,8 +642,13 @@ export class ExecutionEngine {
       if (co.pnl <= 0) lossStreak++;
       else break;
     }
-    const baseRiskPct = input.isSuper ? Math.min(5, config.riskPct * 1.5) : config.riskPct;
-    const effectiveRiskPct = lossStreak >= 3 ? baseRiskPct * 0.5 : baseRiskPct;
+    const configuredRiskPct =
+      strategyType === "SCALP"
+        ? Math.max(0.5, Math.min(5, config.scalpRiskPct ?? 2.0))
+        : input.isSuper
+        ? Math.min(5, config.riskPct * 1.5)
+        : config.riskPct;
+    const effectiveRiskPct = lossStreak >= 3 ? configuredRiskPct * 0.5 : configuredRiskPct;
     const riskUsd = snap.effectiveRiskCapitalUsdt * (effectiveRiskPct / 100);
     if (input.entryPrice <= 0) {
       throw new Error("Giá vào lệnh không hợp lệ.");
@@ -854,13 +881,14 @@ export class ExecutionEngine {
       tpPrice: tpPriceNorm,
       qty: actualQty,
       leverage: lev,
-      riskPct: config.riskPct,
+      riskPct: effectiveRiskPct,
       pnl: 0,
       createdAt: now,
       updatedAt: now,
       metaJson: JSON.stringify({
         orderType: input.orderType,
         sector: input.sector,
+        strategyType,
         isManualTerminal: Boolean(input.isManualTerminal),
         reason: input.reason ?? "Thủ công 1-Click",
         liqPrice,
@@ -1186,22 +1214,33 @@ export class ExecutionEngine {
       const recentAll = this.db.getOrders(100).filter((o) => o.mode === config.executionMode);
       const activeOrders = recentAll.filter((o) => o.status === "ACTIVE" || o.status === "PENDING");
       const maxPerSector = Math.max(1, Math.min(3, Math.round(config.maxOrdersPerSector ?? 1)));
-      const sectorOrderCounts = new Map<string, number>();
+      const trendSectorCounts = new Map<string, number>();
+      const scalpSectorCounts = new Map<string, number>();
+      const activeSymbols = new Set<string>();
       for (const o of activeOrders) {
-        const sec = String(safeParseJson(o.metaJson).sector ?? "");
+        activeSymbols.add(o.symbol);
+        const meta = safeParseJson(o.metaJson);
+        const sec = String(meta.sector ?? "");
         if (sec.length > 0) {
-          sectorOrderCounts.set(sec, (sectorOrderCounts.get(sec) ?? 0) + 1);
+          if (meta.strategyType === "SCALP") {
+            scalpSectorCounts.set(sec, (scalpSectorCounts.get(sec) ?? 0) + 1);
+          } else {
+            trendSectorCounts.set(sec, (trendSectorCounts.get(sec) ?? 0) + 1);
+          }
         }
       }
-      let activeLongs = activeOrders.filter((o) => o.side === "LONG").length;
-      let activeShorts = activeOrders.filter((o) => o.side === "SHORT").length;
+      const trendActive = activeOrders.filter((o) => safeParseJson(o.metaJson).strategyType !== "SCALP");
+      let activeLongs = trendActive.filter((o) => o.side === "LONG").length;
+      let activeShorts = trendActive.filter((o) => o.side === "SHORT").length;
       const maxPerDirection = Math.max(2, Math.ceil(config.maxOpenPositions * 0.75));
       const cooldownMs = 6 * 3600_000;
 
+      // PASS 1: Nhánh Trend Cốt lõi (GOLDEN_TRIGGER 1D -> 1H -> 5M)
       for (const item of forecast.items) {
         if (item.triggerState !== "GOLDEN_TRIGGER") continue;
         if (item.tier !== "S-TIER" && item.tier !== "A-TIER") continue;
         if (item.direction === "NEUTRAL") continue;
+        if (activeSymbols.has(item.symbol)) continue;
         // Khóa linh hoạt K3: khi BTC đi ngang, chỉ giữ Siêu Kèo hoặc kèo tách đàn mạnh |RS vs BTC| >= 2.5%
         if (btcSideway && !item.isSuper && Math.abs(item.rsVsBtc24h) < 2.5) {
           continue;
@@ -1220,7 +1259,7 @@ export class ExecutionEngine {
         if (item.direction === "SHORT" && activeShorts >= maxPerDirection) continue;
 
         // Chống dồn ngành: tối đa theo cấu hình người dùng (1..3 lệnh mỗi ngành)
-        if (item.sector && (sectorOrderCounts.get(item.sector) ?? 0) >= maxPerSector) {
+        if (item.sector && (trendSectorCounts.get(item.sector) ?? 0) >= maxPerSector) {
           continue;
         }
 
@@ -1254,12 +1293,14 @@ export class ExecutionEngine {
               leverage: item.optimalLeverage,
               orderType: "MARKET",
               isSuper: Boolean(item.isSuper),
-              reason: `Full-Auto (${item.tier} ${item.score}đ${item.isSuper ? " · Siêu Kèo" : ""})`,
+              strategyType: "TREND",
+              reason: `Full-Auto TREND (${item.tier} ${item.score}đ${item.isSuper ? " · Siêu Kèo" : ""})`,
             },
             config
           );
+          activeSymbols.add(item.symbol);
           if (item.sector) {
-            sectorOrderCounts.set(item.sector, (sectorOrderCounts.get(item.sector) ?? 0) + 1);
+            trendSectorCounts.set(item.sector, (trendSectorCounts.get(item.sector) ?? 0) + 1);
           }
           if (item.direction === "LONG") activeLongs++;
           else activeShorts++;
@@ -1286,6 +1327,116 @@ export class ExecutionEngine {
           }
           if (isGlobalAccountBlock) {
             break;
+          }
+        }
+      }
+
+      // PASS 2: Nhánh Momentum Scalp 1H+5M (Slot riêng, TP 1.8R, 1/ngành)
+      const scalpMax = Math.max(0, Math.min(10, Math.round(config.scalpMaxOpenPositions ?? 6)));
+      if (config.scalpEnabled !== false && scalpMax > 0) {
+        const scalpActive = activeOrders.filter((o) => safeParseJson(o.metaJson).strategyType === "SCALP");
+        let scalpOpenCnt = scalpActive.length;
+        let scalpLongs = scalpActive.filter((o) => o.side === "LONG").length;
+        let scalpShorts = scalpActive.filter((o) => o.side === "SHORT").length;
+        const maxScalpPerDir = Math.max(2, Math.ceil(scalpMax * 0.75));
+
+        for (const item of forecast.items) {
+          if (scalpOpenCnt >= scalpMax) break;
+          if (item.triggerState !== "WATCHING" && item.triggerState !== "WAITING_PULLBACK") continue;
+          if (item.tier !== "S-TIER" && item.tier !== "A-TIER") continue;
+          if (item.direction === "NEUTRAL") continue;
+          if (activeSymbols.has(item.symbol)) continue;
+          if (
+            config.executionMode === "LIVE" &&
+            this.credentials?.testnet &&
+            Object.keys(this.lotLimitsCache).length > 0 &&
+            !this.lotLimitsCache[item.symbol]
+          ) {
+            continue;
+          }
+          if (item.direction === "LONG" && scalpLongs >= maxScalpPerDir) continue;
+          if (item.direction === "SHORT" && scalpShorts >= maxScalpPerDir) continue;
+          if (item.sector && (scalpSectorCounts.get(item.sector) ?? 0) >= 1) continue;
+
+          const recentLoss = recentAll.find(
+            (o) => o.symbol === item.symbol && o.status === "CLOSED" && o.pnl < 0 && nowMs - o.updatedAt < cooldownMs
+          );
+          if (recentLoss) continue;
+
+          const livePrice = priceMap.get(item.symbol) ?? item.lastPrice;
+          const slDist = Math.abs(livePrice - item.stopLoss);
+          const tpDist = Math.abs(item.takeProfit3 - livePrice);
+          if (slDist <= 0 || tpDist <= 0) continue;
+          const effRR = tpDist / slDist;
+          const liveDriftPct =
+            item.suggestedEntry > 0
+              ? (Math.abs(livePrice - item.suggestedEntry) / item.suggestedEntry) * 100
+              : 0;
+          if (liveDriftPct > config.maxEntryDriftPct || effRR < 1.1) continue;
+          if (!item.tf5m || item.tf5m.bias !== item.direction) continue;
+
+          const p1h = item.tf1h?.probability ?? 0;
+          const sb = item.smartBias ?? 0;
+          const rs = item.rsVsBtc24h ?? 0;
+          const isStdScalp =
+            p1h >= 88 &&
+            (item.direction === "LONG" ? sb >= 0.35 && rs >= 2.0 : sb <= -0.35 && rs <= -2.0);
+          const isRsBreakScalp =
+            p1h >= 85 &&
+            (item.direction === "LONG" ? rs >= 3.0 && sb >= 0.25 : rs <= -3.0 && sb <= -0.25);
+          if (!isStdScalp && !isRsBreakScalp) continue;
+
+          const scalpTp =
+            item.direction === "LONG" ? livePrice + slDist * 1.8 : livePrice - slDist * 1.8;
+          const tag = isRsBreakScalp && !isStdScalp ? "RS-Break" : "Chuẩn 1H·5M";
+
+          try {
+            await this.placeOrder(
+              {
+                symbol: item.symbol,
+                sector: item.sector,
+                side: item.direction,
+                entryPrice: livePrice,
+                slPrice: item.stopLoss,
+                tpPrice: scalpTp,
+                leverage: item.optimalLeverage,
+                orderType: "MARKET",
+                strategyType: "SCALP",
+                reason: `Full-Auto SCALP (${tag} · 1H ${Math.round(p1h)}% · TP 1.8R)`,
+              },
+              config
+            );
+            activeSymbols.add(item.symbol);
+            scalpOpenCnt++;
+            if (item.sector) {
+              scalpSectorCounts.set(item.sector, (scalpSectorCounts.get(item.sector) ?? 0) + 1);
+            }
+            if (item.direction === "LONG") scalpLongs++;
+            else scalpShorts++;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            const isGlobalAccountBlock =
+              msg.includes("Kill-Switch") ||
+              msg.includes("Đã đạt giới hạn") ||
+              msg.includes("quá thấp") ||
+              msg.includes("nạp API Key") ||
+              msg.includes("Hedge Mode");
+            const logKey = isGlobalAccountBlock ? "__GLOBAL_SCALP__" : `SCALP_${item.symbol}`;
+            const prevLogAt = this.lastAutoSkipLogAt.get(logKey) ?? 0;
+            if (nowMs - prevLogAt >= 15 * 60_000) {
+              if (this.lastAutoSkipLogAt.size > 200) {
+                this.lastAutoSkipLogAt.clear();
+              }
+              this.lastAutoSkipLogAt.set(logKey, nowMs);
+              this.db.appendLog(
+                "WARN",
+                "execution",
+                `[${config.executionMode}] Full-Auto SCALP bỏ qua ${isGlobalAccountBlock ? "chu kỳ" : item.symbol}: ${msg}`
+              );
+            }
+            if (isGlobalAccountBlock) {
+              break;
+            }
           }
         }
       }

@@ -1451,4 +1451,128 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
       globalThis.fetch = origFetch;
     }
   });
+
+  it("Dual-Engine tách quota độc lập giữa TREND (4) và SCALP (6), chống trùng mã và tính Risk % riêng", async () => {
+    const { db, engine } = setupEngine();
+    try {
+      const cfg = {
+        ...DEFAULT_ENGINE_CONFIG,
+        riskPct: 2.5,
+        maxOpenPositions: 2,
+        scalpEnabled: true,
+        scalpMaxOpenPositions: 3,
+        scalpRiskPct: 2.0,
+      };
+      // Đặt 2 lệnh TREND (đạt trần Trend = 2)
+      const t1 = await engine.placeOrder(
+        { symbol: "BTCUSDT", side: "LONG", entryPrice: 100, slPrice: 95, tpPrice: 110, leverage: 5, orderType: "MARKET", strategyType: "TREND" },
+        cfg
+      );
+      await engine.placeOrder(
+        { symbol: "ETHUSDT", side: "LONG", entryPrice: 100, slPrice: 95, tpPrice: 110, leverage: 5, orderType: "MARKET", strategyType: "TREND" },
+        cfg
+      );
+      expect(t1.riskPct).toBe(2.5);
+      expect(JSON.parse(t1.metaJson).strategyType).toBe("TREND");
+
+      // Lệnh TREND thứ 3 phải bị chặn
+      await expect(
+        engine.placeOrder(
+          { symbol: "SOLUSDT", side: "LONG", entryPrice: 100, slPrice: 95, tpPrice: 110, leverage: 5, orderType: "MARKET", strategyType: "TREND" },
+          cfg
+        )
+      ).rejects.toThrow("Nhánh Trend");
+
+      // Nhưng lệnh SCALP trên mã khác vẫn vào bình thường và dùng Risk 2.0%
+      const s1 = await engine.placeOrder(
+        { symbol: "SOLUSDT", side: "LONG", entryPrice: 100, slPrice: 95, tpPrice: 109, leverage: 5, orderType: "MARKET", strategyType: "SCALP" },
+        cfg
+      );
+      expect(s1.riskPct).toBe(2.0);
+      expect(JSON.parse(s1.metaJson).strategyType).toBe("SCALP");
+
+      // Chống trùng mã giữa 2 nhánh: BTCUSDT đang mở ở TREND -> SCALP không được mở trùng
+      await expect(
+        engine.placeOrder(
+          { symbol: "BTCUSDT", side: "LONG", entryPrice: 100, slPrice: 95, tpPrice: 109, leverage: 5, orderType: "MARKET", strategyType: "SCALP" },
+          cfg
+        )
+      ).rejects.toThrow("đang hoạt động");
+
+      const snap = engine.getSnapshot(cfg);
+      expect(snap.trendOpenCount).toBe(2);
+      expect(snap.scalpOpenCount).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("Full-Auto Pass 2 tự vào lệnh SCALP 1H·5M với TP = 1.8R, giới hạn 1/ngành và tôn trọng công tắc tắt", async () => {
+    const { db, engine } = setupEngine();
+    try {
+      const cfg = {
+        ...DEFAULT_ENGINE_CONFIG,
+        autoTradeEnabled: true,
+        scalpEnabled: true,
+        scalpMaxOpenPositions: 6,
+        scalpRiskPct: 2.0,
+      };
+      const mkItem = (symbol: string, sector: string, p1h: number, sb: number, rs: number, bias5m: "LONG" | "SHORT" | "NEUTRAL") => ({
+        symbol,
+        sector,
+        tier: "S-TIER" as const,
+        score: 88,
+        direction: "LONG" as const,
+        triggerState: "WATCHING" as const,
+        triggerReason: "Test",
+        lastPrice: 100,
+        suggestedEntry: 100,
+        stopLoss: 95,
+        takeProfit1: 104,
+        takeProfit2: 106,
+        takeProfit3: 108, // R:R = 1.6 >= 1.1
+        riskRewardRatio: 1.6,
+        optimalLeverage: 10,
+        rsVsBtc24h: rs,
+        smartBias: sb,
+        tf1d: { interval: "1d", bias: "NEUTRAL", probability: 55, currentPrice: 100, projectedTarget: 102, projectedChangePct: 2, upperBand: 105, lowerBand: 95 },
+        tf1h: { interval: "1h", bias: "LONG", probability: p1h, currentPrice: 100, projectedTarget: 108, projectedChangePct: 8, upperBand: 109, lowerBand: 94 },
+        tf5m: { interval: "5m", bias: bias5m, probability: 78, currentPrice: 100, projectedTarget: 102, projectedChangePct: 2, upperBand: 103, lowerBand: 97 },
+      });
+
+      const forecast = {
+        evaluatedCount: 3,
+        goldenTriggerCount: 0,
+        waitingPullbackCount: 0,
+        sTierCount: 3,
+        evaluatedAt: Date.now(),
+        items: [
+          mkItem("SUIUSDT", "LAYER1", 90, 0.4, 2.5, "LONG"),  // Đạt chuẩn Cổng 1 -> VÀO
+          mkItem("APTUSDT", "LAYER1", 91, 0.45, 3.2, "LONG"), // Trùng ngành LAYER1 -> BỎ QUA
+          mkItem("PEPEUSDT", "MEME", 86, 0.3, 3.5, "LONG"),   // Đạt chuẩn Cổng 2 (RS-Break) -> VÀO
+          mkItem("DOGEUSDT", "MEME", 90, 0.4, 3.5, "SHORT"),  // 5M ngược hướng -> BỎ QUA
+        ],
+      };
+
+      const snap = await engine.processCycle({
+        priceMap: new Map([["SUIUSDT", 100], ["APTUSDT", 100], ["PEPEUSDT", 100], ["DOGEUSDT", 100]]),
+        forecast: forecast as never,
+        config: cfg,
+      });
+
+      expect(snap.scalpOpenCount).toBe(2);
+      const sui = snap.openOrders.find((o) => o.symbol === "SUIUSDT")!;
+      const pepe = snap.openOrders.find((o) => o.symbol === "PEPEUSDT")!;
+      expect(sui).toBeDefined();
+      expect(pepe).toBeDefined();
+      // Entry 100, SL 95 (dist = 5) -> TP 1.8R = 100 + 5 * 1.8 = 109
+      expect(sui.tpPrice).toBeCloseTo(109, 4);
+      expect(sui.riskPct).toBe(2.0);
+      expect(JSON.parse(sui.metaJson).strategyType).toBe("SCALP");
+      expect(snap.openOrders.some((o) => o.symbol === "APTUSDT")).toBe(false);
+      expect(snap.openOrders.some((o) => o.symbol === "DOGEUSDT")).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
 });
