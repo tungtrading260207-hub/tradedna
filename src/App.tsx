@@ -266,6 +266,7 @@ interface ExecutionSnapshot {
   scalpEnabled?: boolean;
   winRatePct: number;
   totalClosedTrades: number;
+  metaAdvisoryBySymbol?: Record<string, { prob: number; scale: number; trained: boolean; samples: number }>;
   openOrders: OrderRecord[];
   closedOrders: OrderRecord[];
 }
@@ -2363,6 +2364,9 @@ export default function App() {
               riskPct={config?.riskPct ?? 2}
               executionMode={executionSnap?.mode ?? config?.executionMode ?? "PAPER"}
               autoTradeEnabled={Boolean(config?.autoTradeEnabled)}
+              metaAdvisory={
+                singleAnalysis ? executionSnap?.metaAdvisoryBySymbol?.[singleAnalysis.symbol] : undefined
+              }
               leverageMap={accountVerify?.ok ? accountVerify.leverageMap : undefined}
               activePositions={
                 executionSnap && singleAnalysis

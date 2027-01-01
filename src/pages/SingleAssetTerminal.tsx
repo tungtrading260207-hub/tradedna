@@ -21,6 +21,7 @@ interface SingleAssetTerminalProps {
   riskPct: number;
   executionMode: "PAPER" | "LIVE";
   autoTradeEnabled: boolean;
+  metaAdvisory?: { prob: number; scale: number; trained: boolean; samples: number };
   leverageMap?: Record<string, number>;
   activePositions?: ActivePositionPreview[];
   loading: boolean;
@@ -103,6 +104,7 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
   riskPct,
   executionMode,
   autoTradeEnabled,
+  metaAdvisory,
   leverageMap,
   activePositions = [],
   loading,
@@ -1106,6 +1108,30 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                 <span className="text-primary">
                   R:R 1:{bundle.chiefVerdict.suggestedPlan.riskRewardRatio} • {bundle.chiefVerdict.suggestedPlan.safeLeverage}x
                 </span>
+              </div>
+              <div className="mt-1.5 border-t border-border/40 pt-1.5 font-mono text-[11px]">
+                {metaAdvisory ? (
+                  <span
+                    className={
+                      metaAdvisory.prob >= 0.58
+                        ? "text-emerald-400"
+                        : metaAdvisory.prob >= 0.5
+                        ? "text-sky-400"
+                        : "text-amber-400"
+                    }
+                  >
+                    AI Meta-Labeling (Tham khảo): Xác suất thắng{" "}
+                    <strong>{Math.round(metaAdvisory.prob * 100)}%</strong> • Gợi ý Bet Size{" "}
+                    <strong>x{metaAdvisory.scale.toFixed(2)}</strong>{" "}
+                    <span className="text-muted-foreground">
+                      ({metaAdvisory.trained ? `Đã học ${metaAdvisory.samples} lệnh` : `Cold-Start • ${metaAdvisory.samples}/30 lệnh`})
+                    </span>
+                  </span>
+                ) : (
+                  <span className="text-muted-foreground">
+                    AI Meta-Labeling: Mã ngoài Phễu V13 hoặc đang trung lập/chờ đồng bộ đa khung.
+                  </span>
+                )}
               </div>
             </div>
           </div>

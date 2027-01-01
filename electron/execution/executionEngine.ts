@@ -40,6 +40,7 @@ export interface ExecutionSnapshot {
   scalpEnabled: boolean;
   winRatePct: number;
   totalClosedTrades: number;
+  metaAdvisoryBySymbol?: Record<string, { prob: number; scale: number; trained: boolean; samples: number }>;
   openOrders: OrderRecord[];
   closedOrders: OrderRecord[];
 }
@@ -86,6 +87,7 @@ export class ExecutionEngine {
   private readonly placingSymbols = new Set<string>();
   private lastRegimeLogAt = 0;
   private readonly lastAutoSkipLogAt = new Map<string, number>();
+  private latestMetaBySymbol: Record<string, { prob: number; scale: number; trained: boolean; samples: number }> = {};
 
   constructor(db: LocalDatabase, tradeBreaker: CircuitBreaker, customTradeClient?: BinanceTradeClient) {
     this.db = db;
@@ -583,6 +585,7 @@ export class ExecutionEngine {
       scalpEnabled: config.scalpEnabled !== false,
       winRatePct,
       totalClosedTrades: settled.length,
+      metaAdvisoryBySymbol: this.latestMetaBySymbol,
       openOrders,
       closedOrders: closedOrders.slice(0, 50),
     };
@@ -1216,6 +1219,50 @@ export class ExecutionEngine {
       }
     }
 
+    // 1.9. Cập nhật gợi ý AI Meta-Labeling cho cả tab Phân tích Mã đơn lẫn Full-Auto
+    const metaEnabled = config.metaLabelingEnabled !== false;
+    const metaLabeler = new OnlineMetaLabeler();
+    let metaSamplesCount = 0;
+    let metaTrained = false;
+    if (forecast) {
+      const closedPool = this.db.getOrders(150).filter((o) => o.status === "CLOSED");
+      const samples: MetaLabeledSample[] = [];
+      for (const co of closedPool) {
+        const meta = safeParseJson(co.metaJson) as { metaFeatures?: unknown; closeReason?: string };
+        if (meta.closeReason === "EMERGENCY_CLOSE_SL_TP_FAILED") continue;
+        if (
+          Array.isArray(meta.metaFeatures) &&
+          meta.metaFeatures.length === META_FEATURE_COUNT &&
+          meta.metaFeatures.every((v) => typeof v === "number" && Number.isFinite(v))
+        ) {
+          samples.push({ x: meta.metaFeatures as number[], y: co.pnl > 0 ? 1 : 0 });
+          if (samples.length >= 100) break;
+        }
+      }
+      metaSamplesCount = samples.length;
+      if (metaSamplesCount >= 30) {
+        metaTrained = metaLabeler.fit(samples.reverse());
+      }
+      const btcSidewayMeta = Boolean(forecast.btcSideway || forecast.marketRegimeBlocked);
+      const openCountNow = this.db
+        .getOrders(50)
+        .filter((o) => o.mode === config.executionMode && (o.status === "ACTIVE" || o.status === "PENDING")).length;
+      const nextAdvisory: Record<string, { prob: number; scale: number; trained: boolean; samples: number }> = {};
+      for (const item of forecast.items) {
+        if (item.direction === "NEUTRAL") continue;
+        const f = buildCoreMetaFeatures({ item, btcSideway: btcSidewayMeta, openOrdersCount: openCountNow });
+        const prob = metaLabeler.predictProb(f);
+        const scale = computeMetaBetScale(prob, 0.5, 1.35);
+        nextAdvisory[item.symbol] = {
+          prob: Math.round(prob * 1000) / 1000,
+          scale,
+          trained: metaTrained,
+          samples: metaSamplesCount,
+        };
+      }
+      this.latestMetaBySymbol = nextAdvisory;
+    }
+
     // 2. Chế độ Tự động hoàn toàn (Full-Auto) — Cách ly tuyệt đối PAPER/LIVE, Chống dồn ngành (Max 1/ngành), Cooldown 6h sau lệnh lỗ & Regime Shield thông minh
     if (config.autoTradeEnabled && forecast) {
       const nowMs = Date.now();
@@ -1252,29 +1299,6 @@ export class ExecutionEngine {
       let activeShorts = trendActive.filter((o) => o.side === "SHORT").length;
       const maxPerDirection = Math.max(2, Math.ceil(config.maxOpenPositions * 0.75));
       const cooldownMs = 6 * 3600_000;
-
-      // Huấn luyện Online Meta-Labeler (Rolling 100 lệnh gần nhất có đủ 7 đặc trưng; <30 dùng Cold-Start Prior)
-      const metaEnabled = config.metaLabelingEnabled !== false;
-      const metaLabeler = new OnlineMetaLabeler();
-      if (metaEnabled) {
-        const closedPool = this.db.getOrders(150).filter((o) => o.status === "CLOSED");
-        const samples: MetaLabeledSample[] = [];
-        for (const co of closedPool) {
-          const meta = safeParseJson(co.metaJson) as { metaFeatures?: unknown; closeReason?: string };
-          if (meta.closeReason === "EMERGENCY_CLOSE_SL_TP_FAILED") continue;
-          if (
-            Array.isArray(meta.metaFeatures) &&
-            meta.metaFeatures.length === META_FEATURE_COUNT &&
-            meta.metaFeatures.every((v) => typeof v === "number" && Number.isFinite(v))
-          ) {
-            samples.push({ x: meta.metaFeatures as number[], y: co.pnl > 0 ? 1 : 0 });
-            if (samples.length >= 100) break;
-          }
-        }
-        if (samples.length >= 30) {
-          metaLabeler.fit(samples.reverse());
-        }
-      }
 
       // PASS 1: Nhánh Trend Cốt lõi (GOLDEN_TRIGGER 1D -> 1H -> 5M)
       for (const item of forecast.items) {
