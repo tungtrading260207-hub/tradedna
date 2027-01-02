@@ -2454,6 +2454,19 @@ export default function App() {
               metaAdvisory={
                 singleAnalysis ? executionSnap?.metaAdvisoryBySymbol?.[singleAnalysis.symbol] : undefined
               }
+              oiStats={(() => {
+                if (!singleAnalysis) return null;
+                const fcItem = forecast?.items.find((i) => i.symbol === singleAnalysis.symbol);
+                const mktItem = market?.filterResult?.cleanAssets.find((a) => a.symbol === singleAnalysis.symbol);
+                const cov = market?.candleCoverage?.[singleAnalysis.symbol];
+                return {
+                  openInterestUsd: fcItem?.openInterestUsd ?? mktItem?.openInterestUsd ?? null,
+                  rOi1h: fcItem?.rOi1h ?? cov?.rOi1h ?? mktItem?.rOi1h ?? null,
+                  oiChange1hPct: fcItem?.oiChange1hPct ?? cov?.oiChange1hPct ?? mktItem?.oiChange1hPct ?? null,
+                  oiRegime: fcItem?.oiRegime ?? cov?.oiRegime ?? mktItem?.oiRegime ?? null,
+                  oiReady: fcItem?.oiReady ?? cov?.oiReady ?? mktItem?.oiReady ?? false,
+                };
+              })()}
               leverageMap={accountVerify?.ok ? accountVerify.leverageMap : undefined}
               activePositions={
                 executionSnap && singleAnalysis

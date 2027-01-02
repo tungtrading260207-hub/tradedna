@@ -23,6 +23,13 @@ interface SingleAssetTerminalProps {
   autoTradeEnabled: boolean;
   metaLabelingEnabled?: boolean;
   metaAdvisory?: { prob: number; scale: number; trained: boolean; samples: number };
+  oiStats?: {
+    openInterestUsd: number | null;
+    rOi1h?: number | null;
+    oiChange1hPct?: number | null;
+    oiRegime?: "GOM_LONG" | "GOM_SHORT" | "SHORT_COVER" | "LONG_LIQ" | "FLAT" | null;
+    oiReady?: boolean;
+  } | null;
   leverageMap?: Record<string, number>;
   activePositions?: ActivePositionPreview[];
   loading: boolean;
@@ -107,6 +114,7 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
   autoTradeEnabled,
   metaLabelingEnabled = true,
   metaAdvisory,
+  oiStats,
   leverageMap,
   activePositions = [],
   loading,
@@ -432,6 +440,50 @@ export const SingleAssetTerminal: React.FC<SingleAssetTerminalProps> = ({
                   : "—"}
               </span>
             </div>
+            {oiStats && (oiStats.openInterestUsd || oiStats.rOi1h !== null) && (
+              <div className="text-[11px] text-muted-foreground bg-transparent">
+                OI:{" "}
+                <span className="text-foreground">
+                  {oiStats.openInterestUsd ? `$${formatCompact(oiStats.openInterestUsd)}` : "—"}
+                </span>
+                {oiStats.rOi1h !== null && oiStats.rOi1h !== undefined && (
+                  <>
+                    {" "}
+                    · R-OI:{" "}
+                    <span
+                      className={`font-semibold ${
+                        oiStats.rOi1h >= 2.0 ? "text-amber-400" : "text-foreground"
+                      }`}
+                    >
+                      {oiStats.rOi1h.toFixed(2)}x
+                    </span>
+                    {oiStats.oiRegime && oiStats.oiRegime !== "FLAT" && (
+                      <span
+                        className={`ml-1 font-semibold ${
+                          oiStats.oiRegime === "GOM_LONG"
+                            ? "text-emerald-400"
+                            : oiStats.oiRegime === "GOM_SHORT"
+                            ? "text-rose-400"
+                            : oiStats.oiRegime === "SHORT_COVER"
+                            ? "text-sky-400"
+                            : "text-amber-400"
+                        }`}
+                      >
+                        (
+                        {oiStats.oiRegime === "GOM_LONG"
+                          ? "Gom Long"
+                          : oiStats.oiRegime === "GOM_SHORT"
+                          ? "Gom Short"
+                          : oiStats.oiRegime === "SHORT_COVER"
+                          ? "Đóng Short"
+                          : "Xả Long"}
+                        )
+                      </span>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
             <div className="text-[11px] text-muted-foreground">
               Min: <span className="text-sky-400">${bundle.marketInfo.minNotional}</span>
             </div>

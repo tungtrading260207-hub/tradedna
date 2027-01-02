@@ -23,6 +23,7 @@ export interface BrainForecastItem {
   tf1h: { bias: "LONG" | "SHORT" | "NEUTRAL"; probability: number; expectedReturnPct: number };
   tf5m: { bias: "LONG" | "SHORT" | "NEUTRAL"; probability: number; expectedReturnPct: number } | null;
   fundingRatePct: number | null;
+  openInterestUsd?: number | null;
   takerBuyPct1h: number | null;
   rOi1h?: number | null;
   oiChange1hPct?: number | null;
@@ -395,6 +396,39 @@ function buildLiveDiagnosticSummary(ctx: BrainFullContext): string {
   return issues.length > 0 ? `${header}\n${issues.map((s) => `• ${s}`).join("\n")}` : header;
 }
 
+function formatOiBrainSummary(fc: {
+  openInterestUsd?: number | null;
+  rOi1h?: number | null;
+  oiChange1hPct?: number | null;
+  oiRegime?: "GOM_LONG" | "GOM_SHORT" | "SHORT_COVER" | "LONG_LIQ" | "FLAT" | null;
+  oiReady?: boolean;
+}): string | null {
+  const oiUsdText =
+    fc.openInterestUsd && fc.openInterestUsd > 0 ? `Tổng OI ${formatUsd(fc.openInterestUsd)}` : null;
+  const regimeMap: Record<string, string> = {
+    GOM_LONG: "Gom Long",
+    GOM_SHORT: "Gom Short",
+    SHORT_COVER: "Đóng Short",
+    LONG_LIQ: "Xả Long",
+    FLAT: "Đi ngang",
+  };
+  const regimeText = fc.oiRegime ? regimeMap[fc.oiRegime] ?? fc.oiRegime : null;
+  const chgText =
+    fc.oiChange1hPct !== null && fc.oiChange1hPct !== undefined
+      ? `${fc.oiChange1hPct >= 0 ? "+" : ""}${fc.oiChange1hPct.toFixed(1)}%`
+      : null;
+  const rText =
+    fc.rOi1h !== null && fc.rOi1h !== undefined ? `R-OI ${fc.rOi1h.toFixed(2)}x` : null;
+
+  const parts = [
+    oiUsdText,
+    regimeText ? `Trạng thái **${regimeText}**${chgText ? ` (${chgText})` : ""}` : null,
+    rText,
+  ].filter(Boolean);
+  if (parts.length === 0) return null;
+  return `${parts.join(" · ")}${fc.oiReady === false ? " *(đang nạp thêm mẫu 15m)*" : ""}`;
+}
+
 export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply {
   const norm = normalizeVi(query);
   if (!norm) {
@@ -498,6 +532,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
           ? "Chưa có"
           : `Mua chủ động **${fc.takerBuyPct1h.toFixed(1)}%** / Bán **${(100 - fc.takerBuyPct1h).toFixed(1)}%**`;
 
+      const oiLine = formatOiBrainSummary(fc);
       return {
         intent: "SYMBOL_DEEP_DIVE_LEVEL2",
         resolvedSymbol: targetSymbol,
@@ -510,6 +545,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
           `🔬 **Đào sâu Vi cấu trúc & Dòng tiền ${targetSymbol}:**\n` +
           `• **Bức tranh 3 khung:** 1D \`${fc.tf1d.bias} ${fc.tf1d.probability}%\` (${fc.tf1d.expectedReturnPct}%) | 1H \`${fc.tf1h.bias} ${fc.tf1h.probability}%\` (${fc.tf1h.expectedReturnPct}%) | 5M \`${fc.tf5m ? `${fc.tf5m.bias} ${fc.tf5m.probability}%` : "Đang nạp"}\`.\n` +
           `• **Áp lực khớp lệnh 1H:** ${takerNote}.\n` +
+          (oiLine ? `• **Hợp đồng mở (OI 15m):** ${oiLine}.\n` : "") +
           `• **Funding Rate:** ${fundingNote}.\n` +
           `• **Sức mạnh so với BTC (RS 24h):** **${fc.rsVsBtc24h >= 0 ? "+" : ""}${fc.rsVsBtc24h}%** — ${fc.rsVsBtc24h > 0 ? "đang khỏe hơn Bitcoin" : "đang yếu hơn Bitcoin"}.\n` +
           (asset ? `• **Thanh khoản 24h:** ${formatUsd(asset.quoteVolume24h)} (Biến động 24h: ${asset.volatility24hPct}%).` : ""),
@@ -1207,6 +1243,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
 
     const tfLine = `1D: **${fc!.tf1d.bias} (${fc!.tf1d.probability}%)** • 1H: **${fc!.tf1h.bias} (${fc!.tf1h.probability}%)** • 5M: **${fc!.tf5m ? `${fc!.tf5m.bias} (${fc!.tf5m.probability}%)` : "Đang nạp"}**`;
     const planLine = `Entry: \`${fc!.suggestedEntry}\` | SL: \`${fc!.stopLoss}\` (${fc!.slDistancePct ?? "—"}%) | TP1: \`${fc!.takeProfit1}\` → TP3: \`${fc!.takeProfit3}\` | R:R **1:${fc!.riskRewardRatio}** (${fc!.optimalLeverage}x)`;
+    const oiLine = formatOiBrainSummary(fc!);
 
     return {
       intent: "SYMBOL_DEEP_ANALYSIS",
@@ -1221,6 +1258,7 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
         `🔍 **Phân tích ${targetSymbol}** [${fc!.tier} • ${fc!.score}/100] — Giá live: \`${liveP}\`\n` +
         `• **Đa khung:** ${tfLine}\n` +
         `• **Kế hoạch:** ${planLine}\n` +
+        (oiLine ? `• **Dòng tiền OI:** ${oiLine}\n` : "") +
         `• **Nhận định:** ${verdict.headline}\n` +
         `• **Hành động đề xuất:** ${verdict.actionPlan}`,
     };
