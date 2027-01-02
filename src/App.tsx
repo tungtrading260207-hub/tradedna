@@ -439,6 +439,24 @@ export default function App() {
     return String(val);
   };
 
+  /**
+   * Ước tính PnL ròng (USDT, đã trừ phí mở + phí đóng) khi giá chạm mục tiêu SL hoặc TP.
+   * Đồng bộ công thức với ExecutionEngine.closeOrCancelOrder.
+   */
+  const estimateTargetNetPnlUsdt = (
+    side: "LONG" | "SHORT",
+    entryPrice: number,
+    targetPrice: number,
+    qty: number,
+    entryFeeRate: number,
+    exitFeeRate: number
+  ): number | null => {
+    if (!(entryPrice > 0 && targetPrice > 0 && qty > 0)) return null;
+    const rawPnl = side === "LONG" ? (targetPrice - entryPrice) * qty : (entryPrice - targetPrice) * qty;
+    const totalFee = entryPrice * qty * entryFeeRate + targetPrice * qty * exitFeeRate;
+    return Math.round((rawPnl - totalFee) * 100) / 100;
+  };
+
   // Form state cho Cấu hình vốn & Vault
   const [draftConfig, setDraftConfig] = useState<EngineConfig | null>(null);
   const [apiKeyInput, setApiKeyInput] = useState("");
@@ -2759,10 +2777,12 @@ export default function App() {
                           let orderStrategy: "TREND" | "SCALP" = "TREND";
                           let orderMetaScale: number | null = null;
                           let orderOiScale: number | null = null;
+                          let orderEntryFeeRate = 0.0005;
                           try {
                             const m = JSON.parse(o.metaJson) as {
                               liqPrice?: number;
                               entryFeeUsd?: number;
+                              entryFeeRate?: number;
                               breakevenMoved?: boolean;
                               strategyType?: string;
                               metaScale?: number;
@@ -2770,6 +2790,7 @@ export default function App() {
                             };
                             if (m.liqPrice) liqPriceVal = m.liqPrice;
                             if (m.entryFeeUsd !== undefined) entryFeeText = `Phí mở: $${m.entryFeeUsd.toFixed(2)}`;
+                            if (typeof m.entryFeeRate === "number" && m.entryFeeRate > 0) orderEntryFeeRate = m.entryFeeRate;
                             isBeMoved = Boolean(m.breakevenMoved);
                             if (m.strategyType === "SCALP") orderStrategy = "SCALP";
                             if (typeof m.metaScale === "number" && m.metaScale !== 1) orderMetaScale = m.metaScale;
@@ -2777,6 +2798,22 @@ export default function App() {
                           } catch {
                             // ignore
                           }
+                          const projectedSlUsdt = estimateTargetNetPnlUsdt(
+                            o.side,
+                            o.entryPrice,
+                            o.slPrice,
+                            o.qty,
+                            orderEntryFeeRate,
+                            0.0005
+                          );
+                          const projectedTpUsdt = estimateTargetNetPnlUsdt(
+                            o.side,
+                            o.entryPrice,
+                            o.tpPrice,
+                            o.qty,
+                            orderEntryFeeRate,
+                            0.0002
+                          );
                           if (!liqPriceVal && o.entryPrice > 0 && o.leverage > 0) {
                             const rawLiq =
                               o.side === "LONG"
@@ -2890,10 +2927,41 @@ export default function App() {
                             </td>
                             <td className="py-2 pr-3 text-right font-mono text-[11px]">
                               <div>E: {formatMicroPrice(o.entryPrice, o.entryPrice)}</div>
-                              <div className={isBeMoved ? "text-emerald-400" : "text-rose-400"}>
-                                SL: {formatMicroPrice(o.slPrice, o.entryPrice)} {isBeMoved ? "(BE)" : ""}
+                              <div
+                                className={
+                                  projectedSlUsdt !== null
+                                    ? projectedSlUsdt >= 0
+                                      ? "text-emerald-400"
+                                      : "text-rose-400"
+                                    : isBeMoved
+                                    ? "text-emerald-400"
+                                    : "text-rose-400"
+                                }
+                              >
+                                SL: {o.slPrice > 0 ? formatMicroPrice(o.slPrice, o.entryPrice) : "—"}{" "}
+                                {isBeMoved ? "(BE)" : ""}
+                                {projectedSlUsdt !== null && (
+                                  <span className="ml-1 text-[10px] opacity-90">
+                                    ({projectedSlUsdt >= 0 ? "+" : ""}
+                                    {projectedSlUsdt.toFixed(2)} USDT)
+                                  </span>
+                                )}
                               </div>
-                              <div className="text-emerald-400">TP: {formatMicroPrice(o.tpPrice, o.entryPrice)}</div>
+                              <div
+                                className={
+                                  projectedTpUsdt !== null && projectedTpUsdt < 0
+                                    ? "text-rose-400"
+                                    : "text-emerald-400"
+                                }
+                              >
+                                TP: {o.tpPrice > 0 ? formatMicroPrice(o.tpPrice, o.entryPrice) : "—"}
+                                {projectedTpUsdt !== null && (
+                                  <span className="ml-1 text-[10px] opacity-90">
+                                    ({projectedTpUsdt >= 0 ? "+" : ""}
+                                    {projectedTpUsdt.toFixed(2)} USDT)
+                                  </span>
+                                )}
+                              </div>
                               <div className="text-[10px] text-sky-400">
                                 {isBeMoved ? "BE (0 Risk)" : plannedRR > 0 ? `R:R 1:${plannedRR}` : "R:R —"}
                                 {currentR !== null ? (
