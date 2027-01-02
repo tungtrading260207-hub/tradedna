@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Script sản xuất hàng loạt USB Dongle TradeDNA (V8 Bytecode + Khóa phần cứng + Thư mục ẩn + Launcher Logo).
 .EXAMPLE
@@ -86,13 +86,16 @@ const ps = \`
 const raw = execFileSync('powershell.exe', ['-NoProfile', '-Command', ps], { encoding: 'utf8' }).trim();
 const info = JSON.parse(raw);
 if (!info || info.InterfaceType !== 'USB') throw new Error('Ổ ' + drive + ': không phải USB vật lý!');
-const pnp = String(info.PNPDeviceID || '').trim().toUpperCase();
-const serial = String(info.SerialNumber || '').trim().toUpperCase();
-const secret = 'TRADEDNA_USB_LOCK_HMAC_KEY_2026_V1';
-const sig = crypto.createHmac('sha256', secret).update(pnp + '|' + serial).digest('hex');
-const manifest = { version: 1, issuedAt: new Date().toISOString(), signature: sig };
+const pnpFull = String(info.PNPDeviceID || '').trim().toUpperCase();
+const pnpParts = pnpFull.split('\\');
+const pnpLast = pnpParts[pnpParts.length - 1] || '';
+const pnpHardwareId = (pnpLast.split('&')[0] || pnpLast).trim().toUpperCase();
+const serialNumber = String(info.SerialNumber || '').trim().toUpperCase();
+const secret = 'TRADEDNA_HW_KEY_V1_9F8A7C6B5E4D3210';
+const sig = crypto.createHmac('sha256', secret).update(pnpHardwareId + '|' + serialNumber).digest('hex');
+const manifest = { version: 1, label: 'TRADEDNA', pnpHardwareId, serialNumber, signature: sig, issuedAt: Date.now() };
 fs.writeFileSync(path.join('${appDir.Replace("\", "\\\\")}', 'usb-lock.json'), JSON.stringify(manifest, null, 2));
-console.log('Đã cấp khóa cứng usb-lock.json cho Serial=' + serial);
+console.log('Đã cấp khóa cứng usb-lock.json cho PnpID=' + pnpHardwareId + ' Serial=' + serialNumber);
 "@
 node -e $genLockJs
 if ($LASTEXITCODE -ne 0) { throw "Không thể tạo usb-lock.json" }
