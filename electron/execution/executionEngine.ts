@@ -719,7 +719,7 @@ export class ExecutionEngine {
         ? Math.max(0.5, Math.min(1.5, input.metaScale))
         : 1.0;
     const baseAfterStreak = lossStreak >= 3 ? configuredRiskPct * 0.5 : configuredRiskPct;
-    const effectiveRiskPct = Math.min(configuredRiskPct * 1.5, baseAfterStreak * metaScale);
+    const effectiveRiskPct = Math.round(Math.min(configuredRiskPct * 1.5, baseAfterStreak * metaScale) * 100) / 100;
     const riskUsd = snap.effectiveRiskCapitalUsdt * (effectiveRiskPct / 100);
     if (input.entryPrice <= 0) {
       throw new Error("Giá vào lệnh không hợp lệ.");

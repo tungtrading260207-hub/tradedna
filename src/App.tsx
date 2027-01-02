@@ -2804,7 +2804,7 @@ export default function App() {
                                 ${notionalUsd.toLocaleString("en-US")} <span className="text-muted-foreground">({o.qty})</span>
                               </div>
                               <div className="text-[10px] text-muted-foreground">
-                                Ký quỹ: ${marginUsd.toLocaleString("en-US")} • {o.leverage}x (Risk {o.riskPct}%)
+                                Ký quỹ: ${marginUsd.toLocaleString("en-US")} • {o.leverage}x (Risk {Number((o.riskPct ?? 0).toFixed(2))}%)
                               </div>
                             </td>
                             <td
