@@ -1591,4 +1591,16 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
       db.close();
     }
   });
+
+  it("OnlineMetaLabeler với Time-Decay 0.975 ưu tiên mẫu mới nhất khi chế độ thị trường đảo chiều", async () => {
+    const { OnlineMetaLabeler } = await import("../execution/metaLabeler");
+    const labeler = new OnlineMetaLabeler();
+    // 25 mẫu cũ: [1,0,0,0,0,0,0] -> thua (0); 25 mẫu mới hơn: [1,0,0,0,0,0,0] -> thắng (1)
+    const oldLoss = Array.from({ length: 25 }, () => ({ x: [1, 0, 0, 0, 0, 0, 0], y: 0 as const }));
+    const newWin = Array.from({ length: 25 }, () => ({ x: [1, 0, 0, 0, 0, 0, 0], y: 1 as const }));
+    const ok = labeler.fit([...oldLoss, ...newWin], 250, 0.05, 0.25, 0.975);
+    expect(ok).toBe(true);
+    // Nhờ Time-Decay 0.975, mẫu mới chiếm ưu thế rõ rệt (> 0.55)
+    expect(labeler.predictProb([1, 0, 0, 0, 0, 0, 0])).toBeGreaterThan(0.55);
+  });
 });

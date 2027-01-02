@@ -42,28 +42,44 @@ export class OnlineMetaLabeler {
     return 1 / (1 + Math.exp(-z));
   }
 
-  fit(samples: MetaLabeledSample[], epochs = 250, lr = 0.05, l2Lambda = 0.25): boolean {
+  /**
+   * Huấn luyện Online L2-Logistic Regression với Exponential Time-Decay (mặc định 0.975).
+   * Lưu ý: `samples` phải sắp xếp theo thứ tự thời gian tăng dần (phần tử cuối `n - 1` là lệnh mới nhất).
+   */
+  fit(samples: MetaLabeledSample[], epochs = 250, lr = 0.05, l2Lambda = 0.25, timeDecay = 0.975): boolean {
     const n = samples.length;
     if (n < 30) {
       this.trained = false;
       return false;
     }
 
+    const decay = timeDecay > 0 && timeDecay <= 1 ? timeDecay : 1.0;
+    const sampleW = new Array<number>(n);
+    let sumW = 0;
+    for (let i = 0; i < n; i++) {
+      const w = decay < 1.0 ? Math.pow(decay, n - 1 - i) : 1.0;
+      sampleW[i] = w;
+      sumW += w;
+    }
+    if (sumW <= 0) sumW = n;
+
     const means = new Array(META_FEATURE_COUNT).fill(0);
     const stds = new Array(META_FEATURE_COUNT).fill(0);
-    for (const s of samples) {
-      for (let j = 0; j < META_FEATURE_COUNT; j++) means[j] += s.x[j]!;
+    for (let i = 0; i < n; i++) {
+      const sw = sampleW[i]!;
+      for (let j = 0; j < META_FEATURE_COUNT; j++) means[j] += samples[i]!.x[j]! * sw;
     }
-    for (let j = 0; j < META_FEATURE_COUNT; j++) means[j] /= n;
+    for (let j = 0; j < META_FEATURE_COUNT; j++) means[j] /= sumW;
 
-    for (const s of samples) {
+    for (let i = 0; i < n; i++) {
+      const sw = sampleW[i]!;
       for (let j = 0; j < META_FEATURE_COUNT; j++) {
-        const d = s.x[j]! - means[j]!;
-        stds[j] += d * d;
+        const d = samples[i]!.x[j]! - means[j]!;
+        stds[j] += d * d * sw;
       }
     }
     for (let j = 0; j < META_FEATURE_COUNT; j++) {
-      stds[j] = Math.sqrt(stds[j]! / n);
+      stds[j] = Math.sqrt(stds[j]! / sumW);
       if (stds[j]! < 1e-6) stds[j] = 1;
     }
     this.means = means;
@@ -74,20 +90,22 @@ export class OnlineMetaLabeler {
     for (let ep = 0; ep < epochs; ep++) {
       const gw = new Array(META_FEATURE_COUNT).fill(0);
       let gb = 0;
-      for (const s of samples) {
+      for (let i = 0; i < n; i++) {
+        const s = samples[i]!;
+        const sw = sampleW[i]!;
         let z = b;
         for (let j = 0; j < META_FEATURE_COUNT; j++) {
           z += w[j]! * ((s.x[j]! - means[j]!) / stds[j]!);
         }
-        const err = OnlineMetaLabeler.sigmoid(z) - s.y;
+        const err = (OnlineMetaLabeler.sigmoid(z) - s.y) * sw;
         gb += err;
         for (let j = 0; j < META_FEATURE_COUNT; j++) {
           gw[j] += err * ((s.x[j]! - means[j]!) / stds[j]!);
         }
       }
-      b -= lr * (gb / n);
+      b -= lr * (gb / sumW);
       for (let j = 0; j < META_FEATURE_COUNT; j++) {
-        w[j] -= lr * (gw[j]! / n + l2Lambda * w[j]!);
+        w[j] -= lr * (gw[j]! / sumW + l2Lambda * w[j]!);
       }
     }
     this.weights = w;
