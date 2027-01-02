@@ -40,7 +40,16 @@ export interface ExecutionSnapshot {
   scalpEnabled: boolean;
   winRatePct: number;
   totalClosedTrades: number;
+  metaLabelingEnabled: boolean;
   metaAdvisoryBySymbol?: Record<string, { prob: number; scale: number; trained: boolean; samples: number }>;
+  metaLearningStatus?: {
+    trained: boolean;
+    sampleCount: number;
+    minSamples: number;
+    rollingCap: number;
+    featureWeights: Array<{ key: string; label: string; weight: number }>;
+    updatedAt: number;
+  };
   openOrders: OrderRecord[];
   closedOrders: OrderRecord[];
 }
@@ -88,6 +97,14 @@ export class ExecutionEngine {
   private lastRegimeLogAt = 0;
   private readonly lastAutoSkipLogAt = new Map<string, number>();
   private latestMetaBySymbol: Record<string, { prob: number; scale: number; trained: boolean; samples: number }> = {};
+  private latestMetaStatus: {
+    trained: boolean;
+    sampleCount: number;
+    minSamples: number;
+    rollingCap: number;
+    featureWeights: Array<{ key: string; label: string; weight: number }>;
+    updatedAt: number;
+  } | null = null;
 
   constructor(db: LocalDatabase, tradeBreaker: CircuitBreaker, customTradeClient?: BinanceTradeClient) {
     this.db = db;
@@ -561,6 +578,11 @@ export class ExecutionEngine {
     const trendOpenCount = openOrders.length - scalpOpenCount;
     const scalpMaxOpenPositions = Math.max(0, Math.min(10, Math.round(config.scalpMaxOpenPositions ?? 6)));
 
+    const metaEnabled = config.metaLabelingEnabled !== false;
+    if (metaEnabled && !this.latestMetaStatus) {
+      this.syncMetaFromDb();
+    }
+
     return {
       mode: config.executionMode,
       autoTradeEnabled: config.autoTradeEnabled,
@@ -585,10 +607,41 @@ export class ExecutionEngine {
       scalpEnabled: config.scalpEnabled !== false,
       winRatePct,
       totalClosedTrades: settled.length,
-      metaAdvisoryBySymbol: this.latestMetaBySymbol,
+      metaLabelingEnabled: metaEnabled,
+      metaAdvisoryBySymbol: metaEnabled ? this.latestMetaBySymbol : {},
+      metaLearningStatus: metaEnabled ? (this.latestMetaStatus ?? undefined) : undefined,
       openOrders,
       closedOrders: closedOrders.slice(0, 50),
     };
+  }
+
+  private syncMetaFromDb(): { labeler: OnlineMetaLabeler; sampleCount: number; trained: boolean } {
+    const labeler = new OnlineMetaLabeler();
+    const closedPool = this.db.getOrders(150).filter((o) => o.status === "CLOSED");
+    const samples: MetaLabeledSample[] = [];
+    for (const co of closedPool) {
+      const meta = safeParseJson(co.metaJson) as { metaFeatures?: unknown; closeReason?: string };
+      if (meta.closeReason === "EMERGENCY_CLOSE_SL_TP_FAILED") continue;
+      if (
+        Array.isArray(meta.metaFeatures) &&
+        meta.metaFeatures.length === META_FEATURE_COUNT &&
+        meta.metaFeatures.every((v) => typeof v === "number" && Number.isFinite(v))
+      ) {
+        samples.push({ x: meta.metaFeatures as number[], y: co.pnl > 0 ? 1 : 0 });
+        if (samples.length >= 100) break;
+      }
+    }
+    const sampleCount = samples.length;
+    const trained = sampleCount >= 30 ? labeler.fit(samples.reverse()) : false;
+    this.latestMetaStatus = {
+      trained,
+      sampleCount,
+      minSamples: 30,
+      rollingCap: 100,
+      featureWeights: labeler.getFeatureWeights(),
+      updatedAt: Date.now(),
+    };
+    return { labeler, sampleCount, trained };
   }
 
   async placeOrder(input: PlaceOrderInput, config: RiskAndEngineConfig): Promise<OrderRecord> {
@@ -1219,30 +1272,12 @@ export class ExecutionEngine {
       }
     }
 
-    // 1.9. Cập nhật gợi ý AI Meta-Labeling cho cả tab Phân tích Mã đơn lẫn Full-Auto
+    // 1.9. Cập nhật gợi ý AI Meta-Labeling cho cả tab Phân tích Mã đơn lẫn Full-Auto (chỉ chạy khi bật)
     const metaEnabled = config.metaLabelingEnabled !== false;
-    const metaLabeler = new OnlineMetaLabeler();
-    let metaSamplesCount = 0;
-    let metaTrained = false;
-    if (forecast) {
-      const closedPool = this.db.getOrders(150).filter((o) => o.status === "CLOSED");
-      const samples: MetaLabeledSample[] = [];
-      for (const co of closedPool) {
-        const meta = safeParseJson(co.metaJson) as { metaFeatures?: unknown; closeReason?: string };
-        if (meta.closeReason === "EMERGENCY_CLOSE_SL_TP_FAILED") continue;
-        if (
-          Array.isArray(meta.metaFeatures) &&
-          meta.metaFeatures.length === META_FEATURE_COUNT &&
-          meta.metaFeatures.every((v) => typeof v === "number" && Number.isFinite(v))
-        ) {
-          samples.push({ x: meta.metaFeatures as number[], y: co.pnl > 0 ? 1 : 0 });
-          if (samples.length >= 100) break;
-        }
-      }
-      metaSamplesCount = samples.length;
-      if (metaSamplesCount >= 30) {
-        metaTrained = metaLabeler.fit(samples.reverse());
-      }
+    let metaLabeler = new OnlineMetaLabeler();
+    if (metaEnabled && forecast) {
+      const synced = this.syncMetaFromDb();
+      metaLabeler = synced.labeler;
       const btcSidewayMeta = Boolean(forecast.btcSideway || forecast.marketRegimeBlocked);
       const openCountNow = this.db
         .getOrders(50)
@@ -1256,11 +1291,14 @@ export class ExecutionEngine {
         nextAdvisory[item.symbol] = {
           prob: Math.round(prob * 1000) / 1000,
           scale,
-          trained: metaTrained,
-          samples: metaSamplesCount,
+          trained: synced.trained,
+          samples: synced.sampleCount,
         };
       }
       this.latestMetaBySymbol = nextAdvisory;
+    } else if (!metaEnabled) {
+      this.latestMetaBySymbol = {};
+      this.latestMetaStatus = null;
     }
 
     // 2. Chế độ Tự động hoàn toàn (Full-Auto) — Cách ly tuyệt đối PAPER/LIVE, Chống dồn ngành (Max 1/ngành), Cooldown 6h sau lệnh lỗ & Regime Shield thông minh

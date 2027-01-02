@@ -1577,6 +1577,16 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
       expect(typeof suiMeta.metaScale).toBe("number");
       expect(snap.openOrders.some((o) => o.symbol === "APTUSDT")).toBe(false);
       expect(snap.openOrders.some((o) => o.symbol === "DOGEUSDT")).toBe(false);
+      expect(snap.metaLabelingEnabled).toBe(true);
+      expect(snap.metaLearningStatus).toBeDefined();
+      expect(snap.metaLearningStatus!.trained).toBe(false);
+      expect(snap.metaAdvisoryBySymbol?.["SUIUSDT"]).toBeDefined();
+
+      // Khi tắt chế độ máy học -> metaLearningStatus phải undefined & metaAdvisoryBySymbol rỗng
+      const snapOff = engine.getSnapshot({ ...cfg, metaLabelingEnabled: false });
+      expect(snapOff.metaLabelingEnabled).toBe(false);
+      expect(snapOff.metaLearningStatus).toBeUndefined();
+      expect(Object.keys(snapOff.metaAdvisoryBySymbol ?? {}).length).toBe(0);
     } finally {
       db.close();
     }

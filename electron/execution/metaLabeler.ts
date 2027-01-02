@@ -110,6 +110,24 @@ export class OnlineMetaLabeler {
     }
     return OnlineMetaLabeler.sigmoid(z);
   }
+
+  getFeatureWeights(): Array<{ key: string; label: string; weight: number }> {
+    const defs: Array<{ key: string; label: string }> = [
+      { key: "isSuper", label: "Siêu Kèo (S-TIER)" },
+      { key: "btcSideway", label: "BTC Đi ngang" },
+      { key: "dirSmartBias", label: "Dòng tiền Chủ động" },
+      { key: "dirRsBtc", label: "Sức mạnh vượt BTC (RS)" },
+      { key: "volSpike5m", label: "Volume đột biến 5M" },
+      { key: "ret1hMomentum", label: "Đà tăng/giảm 1H" },
+      { key: "openSaturation", label: "Mật độ vị thế mở" },
+    ];
+    if (!this.trained) return [];
+    return defs.map((d, i) => ({
+      key: d.key,
+      label: d.label,
+      weight: Math.round((this.weights[i] ?? 0) * 1000) / 1000,
+    }));
+  }
 }
 
 /**

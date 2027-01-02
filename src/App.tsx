@@ -266,7 +266,16 @@ interface ExecutionSnapshot {
   scalpEnabled?: boolean;
   winRatePct: number;
   totalClosedTrades: number;
+  metaLabelingEnabled?: boolean;
   metaAdvisoryBySymbol?: Record<string, { prob: number; scale: number; trained: boolean; samples: number }>;
+  metaLearningStatus?: {
+    trained: boolean;
+    sampleCount: number;
+    minSamples: number;
+    rollingCap: number;
+    featureWeights: Array<{ key: string; label: string; weight: number }>;
+    updatedAt: number;
+  };
   openOrders: OrderRecord[];
   closedOrders: OrderRecord[];
 }
@@ -2364,6 +2373,7 @@ export default function App() {
               riskPct={config?.riskPct ?? 2}
               executionMode={executionSnap?.mode ?? config?.executionMode ?? "PAPER"}
               autoTradeEnabled={Boolean(config?.autoTradeEnabled)}
+              metaLabelingEnabled={config?.metaLabelingEnabled !== false}
               metaAdvisory={
                 singleAnalysis ? executionSnap?.metaAdvisoryBySymbol?.[singleAnalysis.symbol] : undefined
               }
@@ -2849,6 +2859,74 @@ export default function App() {
                 />
               )}
 
+              {/* Trạng thái AI Tự Học (Meta-Labeler) — Chỉ hiển thị khi bật chế độ máy học */}
+              {config?.metaLabelingEnabled !== false &&
+                executionSnap?.metaLabelingEnabled !== false &&
+                executionSnap?.metaLearningStatus && (() => {
+                  const ml = executionSnap.metaLearningStatus;
+                  const pctToMin = Math.min(100, Math.round((ml.sampleCount / ml.minSamples) * 100));
+                  return (
+                    <div className="rounded-xl border border-emerald-500/30 bg-transparent p-4 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="rounded border border-emerald-400/50 bg-transparent px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-400">
+                            AI META-LABELER
+                          </span>
+                          <span className={`font-bold ${ml.trained ? "text-emerald-400" : "text-amber-400"}`}>
+                            {ml.trained
+                              ? `Đang tự học Trực tuyến (Rolling ${ml.sampleCount}/${ml.rollingCap} lệnh)`
+                              : `Đang thu thập mẫu Cold-Start (${ml.sampleCount}/${ml.minSamples} lệnh mới)`}
+                          </span>
+                        </div>
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          Bet Size động: 0.50x – 1.35x
+                        </span>
+                      </div>
+                      {!ml.trained ? (
+                        <div className="mt-2 space-y-1.5 text-[11px]">
+                          <div className="h-1.5 w-full overflow-hidden rounded-full border border-border/60 bg-transparent">
+                            <div
+                              className="h-full bg-amber-400 transition-all"
+                              style={{ width: `${pctToMin}%` }}
+                            />
+                          </div>
+                          <div className="text-muted-foreground">
+                            Chưa đủ {ml.minSamples} lệnh mới có dữ liệu đặc trưng (lệnh cũ trước nâng cấp được bỏ qua). Đang dùng quy tắc tiên nghiệm:{" "}
+                            <span className="text-emerald-400">Siêu Kèo +8%</span> •{" "}
+                            <span className="text-sky-400">RS vượt BTC &gt;3% +3%</span> •{" "}
+                            <span className="text-rose-400">BTC đi ngang -5%</span>.
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+                          {ml.featureWeights.map((fw) => (
+                            <div
+                              key={fw.key}
+                              className="rounded-lg border border-border/50 bg-transparent px-2.5 py-1.5"
+                            >
+                              <div className="truncate text-[10px] text-muted-foreground" title={fw.label}>
+                                {fw.label}
+                              </div>
+                              <div
+                                className={`font-mono text-xs font-bold ${
+                                  fw.weight > 0.02
+                                    ? "text-emerald-400"
+                                    : fw.weight < -0.02
+                                    ? "text-rose-400"
+                                    : "text-muted-foreground"
+                                }`}
+                              >
+                                {fw.weight >= 0 ? "+" : ""}
+                                {fw.weight.toFixed(3)}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
               {/* Lịch sử Lệnh Đã đóng */}
               <div className="rounded-xl border border-border bg-transparent p-5">
                 <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-primary">
@@ -2870,11 +2948,25 @@ export default function App() {
                         let exitPrice: number | undefined;
                         let closeReasonText = "";
                         let closedStrategy: "TREND" | "SCALP" = "TREND";
+                        let closedMetaScale: number | null = null;
+                        let isLearnedSample = false;
                         try {
-                          const m = JSON.parse(o.metaJson) as { exitPrice?: number; closeReason?: string; strategyType?: string };
+                          const m = JSON.parse(o.metaJson) as {
+                            exitPrice?: number;
+                            closeReason?: string;
+                            strategyType?: string;
+                            metaScale?: number;
+                            metaFeatures?: unknown;
+                          };
                           exitPrice = m.exitPrice;
                           closeReasonText = m.closeReason ?? "";
                           if (m.strategyType === "SCALP") closedStrategy = "SCALP";
+                          if (typeof m.metaScale === "number" && m.metaScale !== 1) closedMetaScale = m.metaScale;
+                          isLearnedSample =
+                            o.status === "CLOSED" &&
+                            closeReasonText !== "EMERGENCY_CLOSE_SL_TP_FAILED" &&
+                            Array.isArray(m.metaFeatures) &&
+                            m.metaFeatures.length === 7;
                         } catch {
                           // ignore
                         }
@@ -2925,6 +3017,16 @@ export default function App() {
                             >
                               {closedStrategy === "SCALP" ? "SCALP" : "TREND"}
                             </span>
+                            {config?.metaLabelingEnabled !== false && closedMetaScale !== null && (
+                              <span className="ml-1 rounded border border-emerald-400/50 bg-transparent px-1 py-0.5 font-mono text-[9px] font-bold text-emerald-400">
+                                x{closedMetaScale.toFixed(2)}
+                              </span>
+                            )}
+                            {config?.metaLabelingEnabled !== false && isLearnedSample && (
+                              <span className="ml-1 rounded border border-sky-400/40 bg-transparent px-1 py-0.5 font-mono text-[9px] text-sky-400">
+                                Mẫu học
+                              </span>
+                            )}
                           </td>
                           <td className="py-2 pr-3 text-[11px] text-muted-foreground">
                             <div>{o.status} ({o.mode})</div>
