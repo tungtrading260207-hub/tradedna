@@ -4,6 +4,8 @@ export interface CapitalRecommendation {
   balanceUsdt: number;
   riskPct: number;
   maxOpenPositions: number;
+  scalpRiskPct: number;
+  scalpMaxOpenPositions: number;
   maxOrdersPerSector: number;
   dailyMaxDrawdownPct: number;
   minQuoteVolume24hUsdt: number;
@@ -14,8 +16,8 @@ export interface CapitalRecommendation {
 }
 
 /**
- * Ma trận Cố vấn Quản trị Vốn Thực chiến 4 tầng (đã kiểm chứng trên 8,640 cây nến 5M toàn sàn):
- * - Cố định kỷ luật 1 lệnh/ngành (người dùng có thể tự nới tối đa 3 lệnh/ngành khi muốn).
+ * Ma trận Cố vấn Quản trị Vốn Thực chiến 4 tầng (đồng bộ chuẩn Dual-Engine: Trend + Scalp 1H·5M):
+ * - Cố định kỷ luật 1 lệnh/ngành trên mỗi nhánh (người dùng có thể tự nới tối đa 3 lệnh/ngành khi muốn).
  * - Kill-Switch ngày >= 3x Risk để chịu được chuỗi SL ngắn hạn trước khi tự ngắt bảo vệ.
  */
 export function recommendCapitalConfig(balanceUsdt: number): CapitalRecommendation {
@@ -23,20 +25,23 @@ export function recommendCapitalConfig(balanceUsdt: number): CapitalRecommendati
 
   if (bal < 300) {
     const riskPct = 3;
+    const scalpRiskPct = 2;
     return {
       tierId: "MICRO",
       tierLabel: "Tầng Siêu Nhỏ ($100 – $300)",
       balanceUsdt: bal,
       riskPct,
-      maxOpenPositions: 4,
+      maxOpenPositions: 2,
+      scalpRiskPct,
+      scalpMaxOpenPositions: 3,
       maxOrdersPerSector: 1,
       dailyMaxDrawdownPct: 9,
       minQuoteVolume24hUsdt: 3_000_000,
       estimatedRiskUsdPerOrder: Math.round(bal * (riskPct / 100) * 100) / 100,
       estimatedTotalMarginPct: "~20% – 28% ví",
-      headline: `Vốn $${bal.toLocaleString("en-US")}: Nên đặt Risk 3% (~$${(bal * 0.03).toFixed(1)}/lệnh), tối đa 4 lệnh (1/ngành), Vol >= $3M, Kill-Switch 9%.`,
+      headline: `Vốn $${bal.toLocaleString("en-US")}: Trend Risk 3% (~$${(bal * 0.03).toFixed(1)}/lệnh, tối đa 2) + Scalp 1H·5M Risk 2% (tối đa 3), 1/ngành, Vol >= $3M, Kill-Switch 9%.`,
       whyBullets: [
-        "Tại sao Risk 3% & tối đa 4 lệnh (1/ngành): Quy mô lệnh đủ vượt chuẩn MIN_NOTIONAL sàn thật, kiểm soát rủi ro và tránh sập chùm cùng ngành.",
+        "Tại sao Trend 2 lệnh & Scalp 3 lệnh (1/ngành): Giữ tổng tối đa 5 vị thế cho ví nhỏ để tránh nghẽn ký quỹ và vượt chuẩn MIN_NOTIONAL sàn thật.",
         "Tại sao Vol 24h >= $3M: Phễu V13 đã chứng minh nhóm $3M–$15M mang lại biên độ sóng khỏe nhất mà vẫn đủ thanh khoản khớp lệnh.",
         "Tại sao Kill-Switch 9%: Tương đương 3 lệnh SL chuẩn trong ngày — bảo vệ tài khoản nhỏ trước các phiên biến động bất thường.",
       ],
@@ -45,20 +50,23 @@ export function recommendCapitalConfig(balanceUsdt: number): CapitalRecommendati
 
   if (bal < 1000) {
     const riskPct = 2.5;
+    const scalpRiskPct = 2;
     return {
       tierId: "SMALL",
       tierLabel: "Tầng Vốn Nhỏ ($300 – $1,000)",
       balanceUsdt: bal,
       riskPct,
       maxOpenPositions: 4,
+      scalpRiskPct,
+      scalpMaxOpenPositions: 4,
       maxOrdersPerSector: 1,
       dailyMaxDrawdownPct: 8,
       minQuoteVolume24hUsdt: 3_000_000,
       estimatedRiskUsdPerOrder: Math.round(bal * (riskPct / 100) * 100) / 100,
-      estimatedTotalMarginPct: "~18% – 24% ví",
-      headline: `Vốn $${bal.toLocaleString("en-US")}: Nên đặt Risk 2.5% (~$${(bal * 0.025).toFixed(1)}/lệnh), tối đa 4 lệnh (1/ngành), Vol >= $3M, Kill-Switch 8%.`,
+      estimatedTotalMarginPct: "~20% – 28% ví",
+      headline: `Vốn $${bal.toLocaleString("en-US")}: Trend Risk 2.5% (~$${(bal * 0.025).toFixed(1)}/lệnh, tối đa 4) + Scalp 1H·5M Risk 2% (tối đa 4), 1/ngành, Vol >= $3M, Kill-Switch 8%.`,
       whyBullets: [
-        "Tại sao Risk 2.5% & 4 lệnh (1/ngành): Điểm cân bằng tối ưu nhất đã kiểm chứng trên 8,640 nến 5M — tăng trưởng mạnh nhưng giữ MaxDD thấp.",
+        "Tại sao Trend 4 lệnh (2.5%) & Scalp 4 lệnh (2%): Cân bằng hiệu suất Dual-Engine trên vốn vừa, không dồn quá 1 vị thế cùng ngành.",
         "Tại sao Vol 24h >= $3M: Tận dụng trọn vẹn Phễu V13 (120 mã), không bỏ sót các đồng Mid-cap bùng nổ sớm.",
         "Tại sao Kill-Switch 8%: Tự ngắt sau ~3 lệnh thua liên tiếp trong ngày để bảo vệ vốn gốc.",
       ],
@@ -67,40 +75,46 @@ export function recommendCapitalConfig(balanceUsdt: number): CapitalRecommendati
 
   if (bal <= 5000) {
     const riskPct = 2.5;
+    const scalpRiskPct = 2;
     return {
       tierId: "STANDARD",
       tierLabel: "Tầng Tiêu Chuẩn ($1,000 – $5,000)",
       balanceUsdt: bal,
       riskPct,
       maxOpenPositions: 4,
+      scalpRiskPct,
+      scalpMaxOpenPositions: 6,
       maxOrdersPerSector: 1,
       dailyMaxDrawdownPct: 8,
       minQuoteVolume24hUsdt: 3_000_000,
       estimatedRiskUsdPerOrder: Math.round(bal * (riskPct / 100) * 100) / 100,
-      estimatedTotalMarginPct: "~18% – 24% ví",
-      headline: `Vốn $${bal.toLocaleString("en-US")}: Nên đặt Risk 2.5% (~$${(bal * 0.025).toFixed(1)}/lệnh), tối đa 4 lệnh (1/ngành), Vol >= $3M, Kill-Switch 8%.`,
+      estimatedTotalMarginPct: "~22% – 30% ví",
+      headline: `Vốn $${bal.toLocaleString("en-US")}: Trend Risk 2.5% (~$${(bal * 0.025).toFixed(1)}/lệnh, tối đa 4) + Scalp 1H·5M Risk 2% (tối đa 6), 1/ngành, Vol >= $3M, Kill-Switch 8%.`,
       whyBullets: [
-        "Tại sao Risk 2.5% & 4 lệnh (1/ngành): Cấu hình tối ưu đã kiểm chứng toàn sàn 5M, tránh trùng sóng ngành và tối đa hóa lợi nhuận ròng.",
-        "Tại sao Vol 24h >= $3M & Kill-Switch 8%: Phễu V13 lọc sạch đi ngang từ cửa vào, kết hợp cắt lỗ sớm -0.30R giúp đường cong vốn tăng ổn định.",
+        "Tại sao Trend 4 (2.5%) + Scalp 6 (2%): Đây là cấu hình chuẩn mặc định của hệ thống — tối đa 10 slot độc lập nhưng tách biệt rủi ro 2 nhánh.",
+        "Tại sao Vol 24h >= $3M & Kill-Switch 8%: Phễu V13 lọc sạch đi ngang từ cửa vào, kết hợp cắt lỗ sớm -0.30R và OI Regime giúp đường cong vốn tăng ổn định.",
       ],
     };
   }
 
   const riskPct = 2.5;
+  const scalpRiskPct = 2;
   return {
     tierId: "PRO",
     tierLabel: "Tầng Vốn Lớn (> $5,000)",
     balanceUsdt: bal,
     riskPct,
     maxOpenPositions: 6,
+    scalpRiskPct,
+    scalpMaxOpenPositions: 6,
     maxOrdersPerSector: 1,
     dailyMaxDrawdownPct: 8,
     minQuoteVolume24hUsdt: 5_000_000,
     estimatedRiskUsdPerOrder: Math.round(bal * (riskPct / 100) * 100) / 100,
-    estimatedTotalMarginPct: "~20% – 26% ví",
-    headline: `Vốn $${bal.toLocaleString("en-US")}: Nên đặt Risk 2.5% (~$${(bal * 0.025).toFixed(1)}/lệnh), tối đa 6 lệnh (1/ngành), Vol 24h >= $5M, Kill-Switch 8%.`,
+    estimatedTotalMarginPct: "~25% – 35% ví",
+    headline: `Vốn $${bal.toLocaleString("en-US")}: Trend Risk 2.5% (~$${(bal * 0.025).toFixed(1)}/lệnh, tối đa 6) + Scalp 1H·5M Risk 2% (tối đa 6), 1/ngành, Vol 24h >= $5M, Kill-Switch 8%.`,
     whyBullets: [
-      "Tại sao Risk 2.5% & 6 lệnh (1/ngành): Tối ưu hiệu suất vốn lớn mà vẫn giữ kỷ luật mỗi ngành chỉ giữ 1 vị thế dẫn dắt.",
+      "Tại sao Trend 6 lệnh (2.5%) + Scalp 6 lệnh (2%): Mở rộng slot nhánh Trend lên 6 để tận dụng tối đa vốn lớn (> $5,000), vẫn giữ kỷ luật 1 lệnh/ngành.",
       "Tại sao Vol 24h >= $5M (thay vì $25M): Đủ thanh khoản dày cho lệnh lớn hạn chế trượt giá, đồng thời vẫn bắt được nhóm Mid-cap mạnh trong Phễu V13.",
     ],
   };

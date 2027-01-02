@@ -1417,8 +1417,8 @@ export default function App() {
                               maxOpenPositions: rec.maxOpenPositions,
                               maxOrdersPerSector: rec.maxOrdersPerSector,
                               scalpEnabled: true,
-                              scalpMaxOpenPositions: 6,
-                              scalpRiskPct: 2.0,
+                              scalpMaxOpenPositions: rec.scalpMaxOpenPositions,
+                              scalpRiskPct: rec.scalpRiskPct,
                               metaLabelingEnabled: true,
                               dailyMaxDrawdownPct: rec.dailyMaxDrawdownPct,
                               minQuoteVolume24hUsdt: rec.minQuoteVolume24hUsdt,
@@ -1429,7 +1429,7 @@ export default function App() {
                               setConfig(saved);
                               setNotice({
                                 type: "ok",
-                                text: `Đã áp dụng cấu hình tối ưu cho vốn $${refBal.toLocaleString("en-US")} (Trend: Risk ${rec.riskPct}% / Max ${rec.maxOpenPositions} | Scalp 1H·5M: Risk 2% / Max 6, Kill-Switch ${rec.dailyMaxDrawdownPct}%).`,
+                                text: `Đã áp dụng cấu hình tối ưu cho vốn $${refBal.toLocaleString("en-US")} (Trend: Risk ${rec.riskPct}% / Max ${rec.maxOpenPositions} | Scalp 1H·5M: Risk ${rec.scalpRiskPct}% / Max ${rec.scalpMaxOpenPositions}, Kill-Switch ${rec.dailyMaxDrawdownPct}%).`,
                               });
                             });
                           }}
