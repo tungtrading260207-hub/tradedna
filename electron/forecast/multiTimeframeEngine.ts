@@ -8,7 +8,7 @@ import { computeCVDHistorical, detectTrueCvdDivergences } from "../../src/core/s
 import { calculateTachyonAnalytics } from "../../src/core/tachyon";
 import { computeBasis26Series } from "../../src/core/wave-structure";
 import type { CandleRingBuffer, RingBufferCandle } from "../core/ringBuffer";
-import type { CleanAssetItem, SectorSummary } from "../market/junkFilter";
+import type { CleanAssetItem, OiFlowRegime, SectorSummary } from "../market/junkFilter";
 import type { RiskAndEngineConfig } from "../storage/sqlite";
 
 export type DirectionBias = "LONG" | "SHORT" | "NEUTRAL";
@@ -54,6 +54,11 @@ export interface ForecastRankingItem {
   fundingRatePct: number | null;
   openInterestUsd: number | null;
   takerBuyPct1h: number | null;
+  rVol1h?: number | null;
+  rOi1h?: number | null;
+  oiChange1hPct?: number | null;
+  oiRegime?: OiFlowRegime | null;
+  oiReady?: boolean;
   rsVsBtc24h: number;
   isSuper?: boolean;
   smartBias?: number;
@@ -629,7 +634,17 @@ export class MultiTimeframeForecastEngine {
     sectorInfo?: SectorSummary;
     now: number;
   }): ForecastRankingItem {
-    const { asset, ana1d, ana1h, ana5m, volSpike5m = 1.0, ret1hPct5m = 0, config, sectorInfo, now } = params;
+    const {
+      asset,
+      ana1d,
+      ana1h,
+      ana5m,
+      volSpike5m = 1.0,
+      ret1hPct5m = 0,
+      config,
+      sectorInfo,
+      now,
+    } = params;
     const curPrice = asset.lastPrice;
     const direction: DirectionBias = ana1h.summary.bias;
     const isLong = direction !== "SHORT";
@@ -939,6 +954,11 @@ export class MultiTimeframeForecastEngine {
       fundingRatePct: asset.fundingRatePct,
       openInterestUsd: asset.openInterestUsd,
       takerBuyPct1h: asset.takerBuyPct1h,
+      rVol1h: ana1h.rVol1h ?? null,
+      rOi1h: asset.rOi1h ?? null,
+      oiChange1hPct: asset.oiChange1hPct ?? null,
+      oiRegime: asset.oiRegime ?? null,
+      oiReady: asset.oiReady ?? false,
       isSuper,
       rsVsBtc24h: asset.rsVsBtc24h,
       smartBias: Math.round(smartBias * 1000) / 1000,

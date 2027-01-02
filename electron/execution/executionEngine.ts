@@ -1,5 +1,6 @@
 import type { CircuitBreaker } from "../core/circuitBreaker";
 import type { ForecastRankingItem, ForecastSnapshot } from "../forecast/multiTimeframeEngine";
+import type { OiFlowRegime } from "../market/junkFilter";
 import type { SymbolExchangeSpec } from "../market/binanceFapi";
 import type { LocalDatabase, OrderRecord, RiskAndEngineConfig } from "../storage/sqlite";
 import {
@@ -71,7 +72,79 @@ export interface PlaceOrderInput {
   metaScale?: number;
   metaProb?: number;
   metaFeatures?: number[];
+  oiScale?: number;
+  oiRegime?: OiFlowRegime | null;
+  rOi1h?: number | null;
   reason?: string;
+}
+
+export interface OiRegimeAdjustment {
+  oiScale: number;
+  isStealth: boolean;
+  isOiBreakScalp: boolean;
+  regimeLabel: string | null;
+}
+
+export function formatOiRegimeLabel(regime: OiFlowRegime | null | undefined): string | null {
+  if (!regime || regime === "FLAT") return null;
+  if (regime === "GOM_LONG") return "Gom Long";
+  if (regime === "GOM_SHORT") return "Gom Short";
+  if (regime === "SHORT_COVER") return "Đóng Short";
+  return "Xả Long";
+}
+
+/**
+ * Bộ điều chỉnh vị thế theo OI Regime-Adaptive (07_ALL_COMBO_STEALTH+ALW_BRK):
+ * - Mặc định 1.0x nếu OI chưa sẵn sàng (không chặn lệnh).
+ * - LONG_LIQ -> 0.55x; GOM_LONG/GOM_SHORT thuận chiều -> 1.25x; Stealth (R-Vol < 1.5, R-OI >= 1.8, OI +0.5%) -> *1.10x (trần 1.30x).
+ * - Nhánh OI-Break cho SCALP: oiReady && P(1H) >= 82 && R-OI >= 2.0 && ΔOI >= 2.0% && Taker Imbalance thuận >= 0.04.
+ */
+export function computeOiRegimeExecutionAdjustments(item: Pick<
+  ForecastRankingItem,
+  "direction" | "oiReady" | "oiRegime" | "rOi1h" | "oiChange1hPct" | "rVol1h" | "takerBuyPct1h" | "tf1h"
+>): OiRegimeAdjustment {
+  const regimeLabel = formatOiRegimeLabel(item.oiRegime);
+  if (!item.oiReady || item.direction === "NEUTRAL") {
+    return { oiScale: 1.0, isStealth: false, isOiBreakScalp: false, regimeLabel };
+  }
+
+  let oiScale = 1.0;
+  if (item.oiRegime === "LONG_LIQ") {
+    oiScale = 0.55;
+  } else if (
+    (item.direction === "LONG" && item.oiRegime === "GOM_LONG") ||
+    (item.direction === "SHORT" && item.oiRegime === "GOM_SHORT")
+  ) {
+    oiScale = 1.25;
+  }
+
+  const isStealth =
+    (item.oiRegime === "GOM_LONG" || item.oiRegime === "GOM_SHORT") &&
+    item.rVol1h !== null &&
+    item.rVol1h !== undefined &&
+    item.rVol1h < 1.5 &&
+    (item.rOi1h ?? 0) >= 1.8 &&
+    (item.oiChange1hPct ?? 0) > 0.5;
+
+  if (isStealth) {
+    oiScale = Math.min(1.3, Math.round(oiScale * 1.1 * 100) / 100);
+  }
+
+  const takerImb1h =
+    item.takerBuyPct1h !== null && item.takerBuyPct1h !== undefined ? (item.takerBuyPct1h - 50) / 50 : 0;
+  const p1h = item.tf1h?.probability ?? 0;
+  const isOiBreakScalp =
+    p1h >= 82 &&
+    (item.rOi1h ?? 0) >= 2.0 &&
+    (item.oiChange1hPct ?? 0) >= 2.0 &&
+    (item.direction === "LONG" ? takerImb1h >= 0.04 : takerImb1h <= -0.04);
+
+  return {
+    oiScale,
+    isStealth,
+    isOiBreakScalp,
+    regimeLabel,
+  };
 }
 
 /**
@@ -718,8 +791,13 @@ export class ExecutionEngine {
       typeof input.metaScale === "number" && Number.isFinite(input.metaScale) && input.metaScale > 0
         ? Math.max(0.5, Math.min(1.5, input.metaScale))
         : 1.0;
+    const oiScale =
+      typeof input.oiScale === "number" && Number.isFinite(input.oiScale) && input.oiScale > 0
+        ? Math.max(0.5, Math.min(1.35, input.oiScale))
+        : 1.0;
     const baseAfterStreak = lossStreak >= 3 ? configuredRiskPct * 0.5 : configuredRiskPct;
-    const effectiveRiskPct = Math.round(Math.min(configuredRiskPct * 1.5, baseAfterStreak * metaScale) * 100) / 100;
+    const effectiveRiskPct =
+      Math.round(Math.min(configuredRiskPct * 1.5, baseAfterStreak * metaScale * oiScale) * 100) / 100;
     const riskUsd = snap.effectiveRiskCapitalUsdt * (effectiveRiskPct / 100);
     if (input.entryPrice <= 0) {
       throw new Error("Giá vào lệnh không hợp lệ.");
@@ -963,6 +1041,9 @@ export class ExecutionEngine {
         metaScale,
         metaProb: typeof input.metaProb === "number" ? Math.round(input.metaProb * 1000) / 1000 : undefined,
         metaFeatures: Array.isArray(input.metaFeatures) ? input.metaFeatures : undefined,
+        oiScale,
+        oiRegime: input.oiRegime ?? undefined,
+        rOi1h: typeof input.rOi1h === "number" ? Math.round(input.rOi1h * 100) / 100 : undefined,
         isManualTerminal: Boolean(input.isManualTerminal),
         reason: input.reason ?? "Thủ công 1-Click",
         liqPrice,
@@ -1390,6 +1471,11 @@ export class ExecutionEngine {
         });
         const metaProb = metaEnabled ? metaLabeler.predictProb(metaFeatures) : undefined;
         const metaScale = metaEnabled && metaProb !== undefined ? computeMetaBetScale(metaProb, 0.5, 1.35) : 1.0;
+        const oiAdj = computeOiRegimeExecutionAdjustments(item);
+        const oiSuffix =
+          oiAdj.oiScale !== 1.0
+            ? ` · OI ${oiAdj.isStealth ? "Gom Ngầm" : oiAdj.regimeLabel ?? ""} x${oiAdj.oiScale.toFixed(2)}`
+            : "";
         const metaSuffix =
           metaEnabled && metaProb !== undefined
             ? ` · AI ${Math.round(metaProb * 100)}% (x${metaScale.toFixed(2)})`
@@ -1412,7 +1498,10 @@ export class ExecutionEngine {
               metaScale,
               metaProb,
               metaFeatures,
-              reason: `Full-Auto TREND (${item.tier} ${item.score}đ${item.isSuper ? " · Siêu Kèo" : ""}${metaSuffix})`,
+              oiScale: oiAdj.oiScale,
+              oiRegime: item.oiRegime ?? null,
+              rOi1h: item.rOi1h ?? null,
+              reason: `Full-Auto TREND (${item.tier} ${item.score}đ${item.isSuper ? " · Siêu Kèo" : ""}${metaSuffix}${oiSuffix})`,
             },
             config
           );
@@ -1496,17 +1585,23 @@ export class ExecutionEngine {
           const p1h = item.tf1h?.probability ?? 0;
           const sb = item.smartBias ?? 0;
           const rs = item.rsVsBtc24h ?? 0;
+          const oiAdj = computeOiRegimeExecutionAdjustments(item);
           const isStdScalp =
             p1h >= 88 &&
             (item.direction === "LONG" ? sb >= 0.35 && rs >= 2.0 : sb <= -0.35 && rs <= -2.0);
           const isRsBreakScalp =
             p1h >= 85 &&
             (item.direction === "LONG" ? rs >= 3.0 && sb >= 0.25 : rs <= -3.0 && sb <= -0.25);
-          if (!isStdScalp && !isRsBreakScalp) continue;
+          if (!isStdScalp && !isRsBreakScalp && !oiAdj.isOiBreakScalp) continue;
 
           const scalpTp =
             item.direction === "LONG" ? livePrice + slDist * 1.8 : livePrice - slDist * 1.8;
-          const tag = isRsBreakScalp && !isStdScalp ? "RS-Break" : "Chuẩn 1H·5M";
+          const tag =
+            isRsBreakScalp && !isStdScalp
+              ? "RS-Break"
+              : oiAdj.isOiBreakScalp && !isStdScalp
+              ? "OI-Break"
+              : "Chuẩn 1H·5M";
           const metaFeatures = buildCoreMetaFeatures({
             item,
             btcSideway,
@@ -1514,6 +1609,10 @@ export class ExecutionEngine {
           });
           const metaProb = metaEnabled ? metaLabeler.predictProb(metaFeatures) : undefined;
           const metaScale = metaEnabled && metaProb !== undefined ? computeMetaBetScale(metaProb, 0.5, 1.35) : 1.0;
+          const oiSuffix =
+            oiAdj.oiScale !== 1.0
+              ? ` · OI ${oiAdj.isStealth ? "Gom Ngầm" : oiAdj.regimeLabel ?? ""} x${oiAdj.oiScale.toFixed(2)}`
+              : "";
           const metaSuffix =
             metaEnabled && metaProb !== undefined
               ? ` · AI ${Math.round(metaProb * 100)}% (x${metaScale.toFixed(2)})`
@@ -1534,7 +1633,10 @@ export class ExecutionEngine {
                 metaScale,
                 metaProb,
                 metaFeatures,
-                reason: `Full-Auto SCALP (${tag} · 1H ${Math.round(p1h)}% · TP 1.8R${metaSuffix})`,
+                oiScale: oiAdj.oiScale,
+                oiRegime: item.oiRegime ?? null,
+                rOi1h: item.rOi1h ?? null,
+                reason: `Full-Auto SCALP (${tag} · 1H ${Math.round(p1h)}% · TP 1.8R${metaSuffix}${oiSuffix})`,
               },
               config
             );

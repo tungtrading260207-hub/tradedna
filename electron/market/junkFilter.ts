@@ -12,6 +12,8 @@ export interface RawTicker24h {
   updatedAt: number;
 }
 
+export type OiFlowRegime = "GOM_LONG" | "GOM_SHORT" | "SHORT_COVER" | "LONG_LIQ" | "FLAT";
+
 export interface CleanAssetItem {
   symbol: string;
   sector: string;
@@ -25,6 +27,10 @@ export interface CleanAssetItem {
   fundingRatePct: number | null;
   openInterestUsd: number | null;
   takerBuyPct1h: number | null;
+  rOi1h?: number | null;
+  oiChange1hPct?: number | null;
+  oiRegime?: OiFlowRegime | null;
+  oiReady?: boolean;
 }
 
 export interface SectorSummary {

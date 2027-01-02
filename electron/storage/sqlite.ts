@@ -192,6 +192,18 @@ export class LocalDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_system_logs_time
         ON system_logs(created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS oi_history (
+        symbol TEXT NOT NULL,
+        interval TEXT NOT NULL,
+        timestamp INTEGER NOT NULL,
+        oi_coin REAL NOT NULL,
+        oi_usd REAL NOT NULL,
+        PRIMARY KEY (symbol, interval, timestamp)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_oi_history_sym_time
+        ON oi_history(symbol, interval, timestamp DESC);
     `);
   }
 
@@ -531,6 +543,8 @@ export class LocalDatabase {
       .prepare("DELETE FROM candles WHERE interval = '1h' AND open_time < ?")
       .run(now - 75 * dayMs);
 
+    this.db.prepare("DELETE FROM oi_history WHERE timestamp < ?").run(now - 7 * dayMs);
+
     const delOrders = this.db
       .prepare("DELETE FROM orders WHERE status IN ('CLOSED', 'CANCELLED') AND updated_at < ?")
       .run(now - 90 * dayMs);
@@ -565,6 +579,39 @@ export class LocalDatabase {
       logCount: Number(logRow.c),
       fileSizeBytes,
     };
+  }
+
+  upsertOiHistory(symbol: string, interval: string, points: Array<{ timestamp: number; oiCoin: number; oiUsd: number }>): void {
+    if (points.length === 0) return;
+    const stmt = this.db.prepare(`
+      INSERT INTO oi_history (symbol, interval, timestamp, oi_coin, oi_usd)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(symbol, interval, timestamp) DO UPDATE SET
+        oi_coin = excluded.oi_coin,
+        oi_usd = excluded.oi_usd
+    `);
+    this.db.exec("BEGIN");
+    try {
+      for (const p of points) {
+        stmt.run(symbol, interval, p.timestamp, p.oiCoin, p.oiUsd);
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  getOiHistory(symbol: string, interval = "15m", limit = 100): Array<{ timestamp: number; oiCoin: number; oiUsd: number }> {
+    const stmt = this.db.prepare(`
+      SELECT timestamp, oi_coin, oi_usd
+      FROM oi_history
+      WHERE symbol = ? AND interval = ?
+      ORDER BY timestamp DESC
+      LIMIT ?
+    `);
+    const rows = stmt.all(symbol, interval, limit) as Array<{ timestamp: number; oi_coin: number; oi_usd: number }>;
+    return rows.reverse().map((r) => ({ timestamp: Number(r.timestamp), oiCoin: Number(r.oi_coin), oiUsd: Number(r.oi_usd) }));
   }
 
   close(): void {

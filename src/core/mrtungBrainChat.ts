@@ -24,6 +24,10 @@ export interface BrainForecastItem {
   tf5m: { bias: "LONG" | "SHORT" | "NEUTRAL"; probability: number; expectedReturnPct: number } | null;
   fundingRatePct: number | null;
   takerBuyPct1h: number | null;
+  rOi1h?: number | null;
+  oiChange1hPct?: number | null;
+  oiRegime?: "GOM_LONG" | "GOM_SHORT" | "SHORT_COVER" | "LONG_LIQ" | "FLAT" | null;
+  oiReady?: boolean;
   rsVsBtc24h: number;
   smartBias?: number;
 }
@@ -552,6 +556,10 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
           tf5m: fc?.tf5m ?? null,
           fundingRatePct: fc?.fundingRatePct,
           takerBuyPct1h: fc?.takerBuyPct1h,
+          rOi1h: fc?.rOi1h,
+          oiChange1hPct: fc?.oiChange1hPct,
+          oiRegime: fc?.oiRegime,
+          oiReady: fc?.oiReady,
           rsVsBtc24h: fc?.rsVsBtc24h,
           activeOrder: {
             side: o.side,
@@ -1180,6 +1188,10 @@ export function askMrTungBrain(query: string, ctx: BrainFullContext): BrainReply
       tf5m: fc!.tf5m,
       fundingRatePct: fc!.fundingRatePct,
       takerBuyPct1h: fc!.takerBuyPct1h,
+      rOi1h: fc!.rOi1h,
+      oiChange1hPct: fc!.oiChange1hPct,
+      oiRegime: fc!.oiRegime,
+      oiReady: fc!.oiReady,
       rsVsBtc24h: fc!.rsVsBtc24h,
       activeOrder: openOrd
         ? {

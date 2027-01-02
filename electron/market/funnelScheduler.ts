@@ -18,6 +18,7 @@ import {
   filterAndGroupBySector,
   type CleanAssetItem,
   type JunkFilterResult,
+  type OiFlowRegime,
   type RawTicker24h,
   type SectorSummary,
 } from "./junkFilter";
@@ -289,7 +290,20 @@ export interface MarketMonitorSnapshot {
     tf1h: TierSyncState;
     tf5m: TierSyncState;
   };
-  candleCoverage: Record<string, { d1: number; h1: number; m5: number; ready: boolean; rVol1h?: number | null }>;
+  candleCoverage: Record<
+    string,
+    {
+      d1: number;
+      h1: number;
+      m5: number;
+      ready: boolean;
+      rVol1h?: number | null;
+      rOi1h?: number | null;
+      oiChange1hPct?: number | null;
+      oiRegime?: OiFlowRegime | null;
+      oiReady?: boolean;
+    }
+  >;
 }
 
 /**
@@ -303,6 +317,7 @@ export class FunnelScheduler {
   private readonly ringBuffers: Map<string, CandleRingBuffer>;
   private readonly forecastEngine = new MultiTimeframeForecastEngine();
   private readonly klineConcurrency = pLimit(4);
+  private readonly oiConcurrency = pLimit(6);
 
   private tradableSet: Set<string> | undefined;
   private exchangeSpecs = new Map<string, SymbolExchangeSpec>();
@@ -322,6 +337,8 @@ export class FunnelScheduler {
 
   private fundingMap = new Map<string, FundingSnapshot>();
   private openInterestMap = new Map<string, number>();
+  private oiHistoryMap = new Map<string, Array<{ timestamp: number; oiCoin: number; oiUsd: number }>>();
+  private oiDbHydrated = new Set<string>();
 
   private readonly tierState: MarketMonitorSnapshot["tiers"] = {
     tf1d: { lastSyncAt: null, syncedSymbols: 0, inProgress: false, lastError: null },
@@ -596,7 +613,17 @@ export class FunnelScheduler {
   getSnapshot(): MarketMonitorSnapshot {
     const candleCoverage: Record<
       string,
-      { d1: number; h1: number; m5: number; ready: boolean; rVol1h?: number | null }
+      {
+        d1: number;
+        h1: number;
+        m5: number;
+        ready: boolean;
+        rVol1h?: number | null;
+        rOi1h?: number | null;
+        oiChange1hPct?: number | null;
+        oiRegime?: OiFlowRegime | null;
+        oiReady?: boolean;
+      }
     > = {};
 
     if (this.lastFilterResult) {
@@ -610,12 +637,17 @@ export class FunnelScheduler {
         const d1 = this.ringBuffers.get(`${item.symbol}:1d`)?.size ?? 0;
         const h1 = this.ringBuffers.get(`${item.symbol}:1h`)?.size ?? 0;
         const m5 = this.ringBuffers.get(`${item.symbol}:5m`)?.size ?? 0;
+        const oiMetrics = this.computeOiMetrics1h(item.symbol);
         candleCoverage[item.symbol] = {
           d1,
           h1,
           m5,
           ready: d1 >= 180 && h1 >= 180 && m5 >= 150,
           rVol1h: this.computeRVol1h(item.symbol),
+          rOi1h: oiMetrics.rOi1h,
+          oiChange1hPct: oiMetrics.oiChange1hPct,
+          oiRegime: oiMetrics.oiRegime,
+          oiReady: oiMetrics.oiReady,
         };
 
         // Gắn chỉ số Futures thực chiến mới nhất vào từng mã
@@ -623,6 +655,10 @@ export class FunnelScheduler {
         item.fundingRatePct = f ? Math.round(f.lastFundingRatePct * 10000) / 10000 : null;
         item.openInterestUsd = this.openInterestMap.get(item.symbol) ?? null;
         item.takerBuyPct1h = this.computeTakerBuyPct1h(item.symbol);
+        item.rOi1h = oiMetrics.rOi1h;
+        item.oiChange1hPct = oiMetrics.oiChange1hPct;
+        item.oiRegime = oiMetrics.oiRegime;
+        item.oiReady = oiMetrics.oiReady;
       }
     }
 
@@ -668,6 +704,88 @@ export class FunnelScheduler {
       .sort((a, b) => b.strength - a.strength)
       .slice(0, limit)
       .map((s) => s.symbol);
+  }
+
+  private computeOiMetrics1h(symbol: string): {
+    rOi1h: number | null;
+    oiChange1hPct: number | null;
+    oiRegime: OiFlowRegime | null;
+    oiReady: boolean;
+  } {
+    let pts = this.oiHistoryMap.get(symbol);
+    if ((!pts || pts.length < 5) && !this.oiDbHydrated.has(symbol)) {
+      this.oiDbHydrated.add(symbol);
+      try {
+        const stored = this.db.getOiHistory(symbol, "15m", 100);
+        if (stored.length > 0) {
+          this.oiHistoryMap.set(symbol, stored);
+          pts = stored;
+          const latest = stored[stored.length - 1];
+          if (latest && latest.oiUsd > 0 && !this.openInterestMap.has(symbol)) {
+            this.openInterestMap.set(symbol, latest.oiUsd);
+          }
+        }
+      } catch {
+        // Bỏ qua nếu DB chưa sẵn sàng
+      }
+    }
+
+    if (!pts || pts.length < 5) {
+      return { rOi1h: null, oiChange1hPct: null, oiRegime: null, oiReady: false };
+    }
+
+    const cur = pts[pts.length - 1];
+    const prev1h = pts[pts.length - 5];
+    if (!cur || !prev1h || prev1h.oiCoin <= 0) {
+      return { rOi1h: null, oiChange1hPct: null, oiRegime: null, oiReady: false };
+    }
+
+    const oiChange1hPct = Math.round((((cur.oiCoin - prev1h.oiCoin) / prev1h.oiCoin) * 100) * 1000) / 1000;
+
+    let sumAbs = 0;
+    let cnt = 0;
+    const startIdx = Math.max(4, pts.length - 96);
+    for (let j = startIdx; j < pts.length; j++) {
+      const base = pts[j - 4];
+      const curr = pts[j];
+      if (base && curr && base.oiCoin > 0) {
+        sumAbs += Math.abs(((curr.oiCoin - base.oiCoin) / base.oiCoin) * 100);
+        cnt++;
+      }
+    }
+    const avgAbs = cnt > 0 ? sumAbs / cnt : 0;
+    const rawROi = avgAbs > 0 ? Math.min(8, Math.max(0, Math.abs(oiChange1hPct) / avgAbs)) : 1.0;
+    const rOi1h = Math.round(rawROi * 100) / 100;
+
+    let ret1hPct = 0;
+    const rb5m = this.ringBuffers.get(`${symbol}:5m`);
+    if (rb5m && rb5m.size >= 13) {
+      const arr = rb5m.toArray().slice(-13);
+      const p0 = arr[0]?.close ?? 0;
+      const p1 = arr[arr.length - 1]?.close ?? 0;
+      if (p0 > 0 && p1 > 0) ret1hPct = ((p1 - p0) / p0) * 100;
+    } else {
+      const rb1h = this.ringBuffers.get(`${symbol}:1h`);
+      if (rb1h && rb1h.size >= 2) {
+        const arr = rb1h.toArray().slice(-2);
+        const p0 = arr[0]?.close ?? 0;
+        const p1 = arr[1]?.close ?? 0;
+        if (p0 > 0 && p1 > 0) ret1hPct = ((p1 - p0) / p0) * 100;
+      }
+    }
+
+    let oiRegime: OiFlowRegime = "FLAT";
+    if (ret1hPct > 0.1 && oiChange1hPct > 0.1) oiRegime = "GOM_LONG";
+    else if (ret1hPct < -0.1 && oiChange1hPct > 0.1) oiRegime = "GOM_SHORT";
+    else if (ret1hPct > 0.1 && oiChange1hPct < -0.1) oiRegime = "SHORT_COVER";
+    else if (ret1hPct < -0.1 && oiChange1hPct < -0.1) oiRegime = "LONG_LIQ";
+
+    return {
+      rOi1h,
+      oiChange1hPct,
+      oiRegime,
+      oiReady: pts.length >= 16,
+    };
   }
 
   private computeRVol1h(symbol: string): number | null {
@@ -870,19 +988,52 @@ export class FunnelScheduler {
       await this.syncTier("5m", target5M, 1000, this.tierState.tf5m);
     }
 
-    // 6. Kéo Open Interest (USD) cho tối đa 80 ứng viên thông minh mỗi 5 phút
+    // 6. Nạp sẵn (Pre-warm) & đồng bộ Open Interest 15m cho tối đa 120 mã qua phễu + mã đang mở lệnh mỗi 5 phút
     if (cycleNumber === 1 || now - this.lastOiSyncAt >= 5 * 60_000) {
       this.lastOiSyncAt = now;
+      const oiTargets = new Map<string, number>();
+      for (const asset of smartCandidates.slice(0, 120)) {
+        oiTargets.set(asset.symbol, asset.lastPrice);
+      }
+      for (const sym of openOrderSymbols) {
+        if (!oiTargets.has(sym)) {
+          oiTargets.set(sym, this.stream.tickers.get(sym)?.lastPrice ?? 0);
+        }
+      }
+
       await Promise.all(
-        smartCandidates.slice(0, 80).map((asset) =>
-          this.klineConcurrency(async () => {
+        Array.from(oiTargets.entries()).map(([symbol, lastPrice]) =>
+          this.oiConcurrency(async () => {
             try {
-              const contracts = await this.fapi.fetchOpenInterestContracts(asset.symbol);
-              if (contracts > 0 && asset.lastPrice > 0) {
-                this.openInterestMap.set(asset.symbol, contracts * asset.lastPrice);
+              let existing = this.oiHistoryMap.get(symbol);
+              if (!existing && !this.oiDbHydrated.has(symbol)) {
+                this.oiDbHydrated.add(symbol);
+                existing = this.db.getOiHistory(symbol, "15m", 100);
+                if (existing.length > 0) this.oiHistoryMap.set(symbol, existing);
+              }
+              const needWarmup = !existing || existing.length < 16;
+              const fetched = await this.fapi.fetchOpenInterestHist(symbol, "15m", needWarmup ? 100 : 6);
+              if (fetched.length > 0) {
+                const merged = new Map<number, { timestamp: number; oiCoin: number; oiUsd: number }>();
+                for (const p of existing ?? []) merged.set(p.timestamp, p);
+                for (const p of fetched) merged.set(p.timestamp, p);
+                const sorted = Array.from(merged.values())
+                  .sort((a, b) => a.timestamp - b.timestamp)
+                  .slice(-100);
+                this.oiHistoryMap.set(symbol, sorted);
+                this.db.upsertOiHistory(symbol, "15m", fetched);
+                const latest = sorted[sorted.length - 1];
+                if (latest && latest.oiUsd > 0) {
+                  this.openInterestMap.set(symbol, latest.oiUsd);
+                }
+              } else {
+                const contracts = await this.fapi.fetchOpenInterestContracts(symbol);
+                if (contracts > 0 && lastPrice > 0) {
+                  this.openInterestMap.set(symbol, contracts * lastPrice);
+                }
               }
             } catch {
-              // Bỏ qua lỗi OI đơn lẻ
+              // Bỏ qua lỗi OI đơn lẻ để không block phễu chính
             }
           })
         )

@@ -13,6 +13,10 @@ export interface AiMatrixInput {
   fundingRatePct?: number | null;
   openInterestUsd?: number | null;
   takerBuyPct1h?: number | null;
+  rOi1h?: number | null;
+  oiChange1hPct?: number | null;
+  oiRegime?: "GOM_LONG" | "GOM_SHORT" | "SHORT_COVER" | "LONG_LIQ" | "FLAT" | null;
+  oiReady?: boolean;
   rsVsBtc24h?: number;
   activeOrder?: {
     side: "LONG" | "SHORT";
@@ -70,6 +74,23 @@ export function evaluateLocalAiMatrix(input: AiMatrixInput): LocalAiVerdict {
         ? `$${(oi / 1_000).toFixed(0)}K`
         : `$${oi.toFixed(0)}`;
     tags.push(`OI ${oiFmt}`);
+  }
+  if (input.oiReady && input.oiRegime && input.oiRegime !== "FLAT") {
+    const regimeLabel =
+      input.oiRegime === "GOM_LONG"
+        ? "Gom Long"
+        : input.oiRegime === "GOM_SHORT"
+        ? "Gom Short"
+        : input.oiRegime === "SHORT_COVER"
+        ? "Đóng Short"
+        : "Xả Long";
+    const chgStr =
+      input.oiChange1hPct !== null && input.oiChange1hPct !== undefined
+        ? ` ${input.oiChange1hPct >= 0 ? "+" : ""}${input.oiChange1hPct.toFixed(1)}%`
+        : "";
+    const rStr =
+      input.rOi1h !== null && input.rOi1h !== undefined ? ` (R-OI ${input.rOi1h.toFixed(1)}x)` : "";
+    tags.push(`${regimeLabel}${chgStr}${rStr}`);
   }
 
   // NHÁNH 1: ĐANG GIỮ VỊ THẾ THỰC TẾ (ACTIVE / PENDING)

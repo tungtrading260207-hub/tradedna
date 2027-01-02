@@ -213,6 +213,21 @@ describe("Bước 1 — Hạ tầng Electron PC (RingBuffer, CircuitBreaker, SQL
       expect(pruned.deletedOrders).toBe(1);
       expect(db.getRecentCandles("BTCUSDT", "5m", 10)).toHaveLength(1);
       expect(db.getOrders(10).map((o) => o.clientOrderId)).toEqual(["KEEP_ACTIVE"]);
+
+      // Kiểm tra oi_history upsert, truy vấn theo thứ tự thời gian và dọn rác > 7 ngày
+      const oldTs = Date.now() - 8 * 86_400_000;
+      const freshTs1 = Date.now() - 30 * 60_000;
+      const freshTs2 = Date.now() - 15 * 60_000;
+      db.upsertOiHistory("BTCUSDT", "15m", [
+        { timestamp: oldTs, oiCoin: 1000, oiUsd: 90_000_000 },
+        { timestamp: freshTs2, oiCoin: 1050, oiUsd: 95_000_000 },
+        { timestamp: freshTs1, oiCoin: 1020, oiUsd: 92_000_000 },
+      ]);
+      db.pruneOldData(3);
+      const oiRows = db.getOiHistory("BTCUSDT", "15m", 10);
+      expect(oiRows).toHaveLength(2);
+      expect(oiRows[0]!.timestamp).toBe(freshTs1);
+      expect(oiRows[1]!.timestamp).toBe(freshTs2);
     } finally {
       db.close();
     }

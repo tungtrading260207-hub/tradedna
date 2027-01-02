@@ -4,7 +4,11 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CircuitBreaker } from "../core/circuitBreaker";
 import { BinanceTradeClient } from "../execution/binanceTradeClient";
-import { ExecutionEngine, quantizeByStep } from "../execution/executionEngine";
+import {
+  computeOiRegimeExecutionAdjustments,
+  ExecutionEngine,
+  quantizeByStep,
+} from "../execution/executionEngine";
 import { analyzeSingleAsset } from "../forecast/singleAssetAnalyzer";
 import { DEFAULT_ENGINE_CONFIG, LocalDatabase } from "../storage/sqlite";
 
@@ -1602,5 +1606,84 @@ describe("Bước 4 — ExecutionEngine & Lá chắn Rủi ro (2% / 5 lệnh / K
     expect(ok).toBe(true);
     // Nhờ Time-Decay 0.975, mẫu mới chiếm ưu thế rõ rệt (> 0.55)
     expect(labeler.predictProb([1, 0, 0, 0, 0, 0, 0])).toBeGreaterThan(0.55);
+  });
+
+  it("computeOiRegimeExecutionAdjustments xử lý đúng Fallback, LONG_LIQ, GOM_LONG, Stealth, OI-Break và kẹp trần 1.5x Risk", async () => {
+    // 1. Khi OI chưa sẵn sàng -> không chặn lệnh (1.0x)
+    const cold = computeOiRegimeExecutionAdjustments({
+      direction: "LONG",
+      oiReady: false,
+      oiRegime: "LONG_LIQ",
+      rOi1h: 2.5,
+      oiChange1hPct: -3.0,
+      rVol1h: 1.0,
+      takerBuyPct1h: 45,
+      tf1h: { bias: "LONG", probability: 86, expectedReturnPct: 2.1 },
+    });
+    expect(cold.oiScale).toBe(1.0);
+    expect(cold.isOiBreakScalp).toBe(false);
+
+    // 2. LONG_LIQ -> giảm size 0.55x
+    const liq = computeOiRegimeExecutionAdjustments({
+      direction: "LONG",
+      oiReady: true,
+      oiRegime: "LONG_LIQ",
+      rOi1h: 1.9,
+      oiChange1hPct: -1.5,
+      rVol1h: 1.8,
+      takerBuyPct1h: 42,
+      tf1h: { bias: "LONG", probability: 80, expectedReturnPct: 1.5 },
+    });
+    expect(liq.oiScale).toBe(0.55);
+    expect(liq.regimeLabel).toBe("Xả Long");
+
+    // 3. GOM_LONG + Stealth Accumulation + OI-Break
+    const stealthBreak = computeOiRegimeExecutionAdjustments({
+      direction: "LONG",
+      oiReady: true,
+      oiRegime: "GOM_LONG",
+      rOi1h: 2.3,
+      oiChange1hPct: 2.4,
+      rVol1h: 1.15,
+      takerBuyPct1h: 56,
+      tf1h: { bias: "LONG", probability: 84, expectedReturnPct: 2.2 },
+    });
+    expect(stealthBreak.isStealth).toBe(true);
+    expect(stealthBreak.oiScale).toBe(1.3);
+    expect(stealthBreak.isOiBreakScalp).toBe(true);
+    expect(stealthBreak.regimeLabel).toBe("Gom Long");
+
+    // 4. Kiểm tra placeOrder kẹp trần cứng effectiveRiskPct <= configuredRiskPct * 1.5 khi nhân metaScale * oiScale
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tradedna-oi-cap-"));
+    tempDirs.push(tmpDir);
+    const db = new LocalDatabase(path.join(tmpDir, "oi-cap.sqlite"));
+    const breaker = new CircuitBreaker({ name: "TEST_OI_CAP" });
+    const engine = new ExecutionEngine(db, breaker);
+    try {
+      const cfg = { ...DEFAULT_ENGINE_CONFIG, riskPct: 2.5 };
+      const ord = await engine.placeOrder(
+        {
+          symbol: "BTCUSDT",
+          side: "LONG",
+          entryPrice: 90000,
+          slPrice: 88000,
+          tpPrice: 94000,
+          leverage: 10,
+          orderType: "MARKET",
+          metaScale: 1.35,
+          oiScale: 1.3,
+          oiRegime: "GOM_LONG",
+          rOi1h: 2.3,
+        },
+        cfg
+      );
+      expect(ord.riskPct).toBe(3.75); // 2.5 * 1.5 = 3.75 (không bị phình thành 2.5 * 1.35 * 1.3 = 4.39)
+      const parsedMeta = JSON.parse(ord.metaJson) as { oiScale?: number; oiRegime?: string; rOi1h?: number };
+      expect(parsedMeta.oiScale).toBe(1.3);
+      expect(parsedMeta.oiRegime).toBe("GOM_LONG");
+      expect(parsedMeta.rOi1h).toBe(2.3);
+    } finally {
+      db.close();
+    }
   });
 });

@@ -118,6 +118,10 @@ interface CleanAssetItem {
   fundingRatePct: number | null;
   openInterestUsd: number | null;
   takerBuyPct1h: number | null;
+  rOi1h?: number | null;
+  oiChange1hPct?: number | null;
+  oiRegime?: "GOM_LONG" | "GOM_SHORT" | "SHORT_COVER" | "LONG_LIQ" | "FLAT" | null;
+  oiReady?: boolean;
 }
 
 interface SectorSummary {
@@ -170,7 +174,20 @@ interface MarketMonitorSnapshot {
     tf1h: TierSyncState;
     tf5m: TierSyncState;
   };
-  candleCoverage: Record<string, { d1: number; h1: number; m5: number; ready: boolean; rVol1h?: number | null }>;
+  candleCoverage: Record<
+    string,
+    {
+      d1: number;
+      h1: number;
+      m5: number;
+      ready: boolean;
+      rVol1h?: number | null;
+      rOi1h?: number | null;
+      oiChange1hPct?: number | null;
+      oiRegime?: "GOM_LONG" | "GOM_SHORT" | "SHORT_COVER" | "LONG_LIQ" | "FLAT" | null;
+      oiReady?: boolean;
+    }
+  >;
 }
 
 interface TimeframeForecastSummary {
@@ -208,6 +225,11 @@ interface ForecastRankingItem {
   fundingRatePct: number | null;
   openInterestUsd: number | null;
   takerBuyPct1h: number | null;
+  rVol1h?: number | null;
+  rOi1h?: number | null;
+  oiChange1hPct?: number | null;
+  oiRegime?: "GOM_LONG" | "GOM_SHORT" | "SHORT_COVER" | "LONG_LIQ" | "FLAT" | null;
+  oiReady?: boolean;
   rsVsBtc24h: number;
   updatedAt: number;
 }
@@ -395,7 +417,7 @@ export default function App() {
   const [selectedSector, setSelectedSector] = useState<string>("ALL");
   const [searchSymbol, setSearchSymbol] = useState("");
   const [cleanSortKey, setCleanSortKey] = useState<
-    "symbol" | "sector" | "price" | "change24h" | "rs" | "vol24h" | "rVol1h" | "oi" | "funding" | "taker" | "candles"
+    "symbol" | "sector" | "price" | "change24h" | "rs" | "vol24h" | "rVol1h" | "rOi1h" | "oi" | "funding" | "taker" | "candles"
   >("vol24h");
   const [cleanSortDir, setCleanSortDir] = useState<"desc" | "asc">("desc");
   const [onlyFunnelReady, setOnlyFunnelReady] = useState(false);
@@ -773,6 +795,10 @@ export default function App() {
       fundingRatePct: fcItem?.fundingRatePct ?? mktItem?.fundingRatePct,
       openInterestUsd: fcItem?.openInterestUsd ?? mktItem?.openInterestUsd,
       takerBuyPct1h: fcItem?.takerBuyPct1h ?? mktItem?.takerBuyPct1h,
+      rOi1h: fcItem?.rOi1h ?? mktItem?.rOi1h,
+      oiChange1hPct: fcItem?.oiChange1hPct ?? mktItem?.oiChange1hPct,
+      oiRegime: fcItem?.oiRegime ?? mktItem?.oiRegime,
+      oiReady: fcItem?.oiReady ?? mktItem?.oiReady,
       rsVsBtc24h: fcItem?.rsVsBtc24h ?? mktItem?.rsVsBtc24h,
     });
   }, [chartBundle, forecast, market, livePrices]);
@@ -793,6 +819,10 @@ export default function App() {
       fundingRatePct: fcItem?.fundingRatePct ?? mktItem?.fundingRatePct,
       openInterestUsd: fcItem?.openInterestUsd ?? mktItem?.openInterestUsd,
       takerBuyPct1h: fcItem?.takerBuyPct1h ?? mktItem?.takerBuyPct1h,
+      rOi1h: fcItem?.rOi1h ?? mktItem?.rOi1h,
+      oiChange1hPct: fcItem?.oiChange1hPct ?? mktItem?.oiChange1hPct,
+      oiRegime: fcItem?.oiRegime ?? mktItem?.oiRegime,
+      oiReady: fcItem?.oiReady ?? mktItem?.oiReady,
       rsVsBtc24h: fcItem?.rsVsBtc24h ?? mktItem?.rsVsBtc24h,
       activeOrder: ord
         ? {
@@ -1812,6 +1842,7 @@ export default function App() {
                             { key: "rs", label: "RS vs BTC", align: "right" },
                             { key: "vol24h", label: "Vol 24h", align: "right" },
                             { key: "rVol1h", label: "R-Vol 1H", align: "right" },
+                            { key: "rOi1h", label: "R-OI 1H", align: "right" },
                             { key: "oi", label: "OI (USD)", align: "right" },
                             { key: "funding", label: "Funding", align: "right" },
                             { key: "taker", label: "Mua CĐ 1H", align: "right" },
@@ -1866,6 +1897,7 @@ export default function App() {
                             if (cleanSortKey === "rs") return x.rsVsBtc24h;
                             if (cleanSortKey === "vol24h") return x.quoteVolume24h;
                             if (cleanSortKey === "rVol1h") return c?.rVol1h ?? null;
+                            if (cleanSortKey === "rOi1h") return c?.rOi1h ?? x.rOi1h ?? null;
                             if (cleanSortKey === "oi") return x.openInterestUsd ?? null;
                             if (cleanSortKey === "funding") return x.fundingRatePct ?? null;
                             if (cleanSortKey === "taker") return x.takerBuyPct1h ?? null;
@@ -1966,6 +1998,51 @@ export default function App() {
                               >
                                 {rVol1h !== null ? `${rVol1h.toFixed(2)}x` : "—"}
                               </td>
+                              {(() => {
+                                const rOi = cov?.rOi1h ?? asset.rOi1h ?? null;
+                                const regime = cov?.oiRegime ?? asset.oiRegime ?? null;
+                                const oiReady = cov?.oiReady ?? asset.oiReady ?? false;
+                                const regimeText =
+                                  regime === "GOM_LONG"
+                                    ? "Gom Long"
+                                    : regime === "GOM_SHORT"
+                                    ? "Gom Short"
+                                    : regime === "SHORT_COVER"
+                                    ? "Đóng Short"
+                                    : regime === "LONG_LIQ"
+                                    ? "Xả Long"
+                                    : null;
+                                const regimeTone =
+                                  regime === "GOM_LONG"
+                                    ? "text-emerald-400"
+                                    : regime === "GOM_SHORT"
+                                    ? "text-rose-400"
+                                    : regime === "SHORT_COVER"
+                                    ? "text-sky-400"
+                                    : regime === "LONG_LIQ"
+                                    ? "text-amber-400"
+                                    : "text-muted-foreground";
+                                return (
+                                  <td className="py-2 pr-3 text-right font-mono text-[11px] bg-transparent">
+                                    {rOi !== null ? (
+                                      <div className="leading-tight">
+                                        <span
+                                          className={`font-semibold ${
+                                            rOi >= 2.0 ? "text-amber-400 font-bold" : oiReady ? "text-foreground" : "text-muted-foreground"
+                                          }`}
+                                        >
+                                          {rOi.toFixed(2)}x
+                                        </span>
+                                        {regimeText && (
+                                          <div className={`text-[9px] font-semibold ${regimeTone}`}>{regimeText}</div>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <span className="text-muted-foreground">—</span>
+                                    )}
+                                  </td>
+                                );
+                              })()}
                               <td className="py-2 pr-3 text-right font-mono text-muted-foreground">
                                 {asset.openInterestUsd ? formatUsdCompact(asset.openInterestUsd) : "—"}
                               </td>
@@ -2668,6 +2745,7 @@ export default function App() {
                           let isBeMoved = false;
                           let orderStrategy: "TREND" | "SCALP" = "TREND";
                           let orderMetaScale: number | null = null;
+                          let orderOiScale: number | null = null;
                           try {
                             const m = JSON.parse(o.metaJson) as {
                               liqPrice?: number;
@@ -2675,12 +2753,14 @@ export default function App() {
                               breakevenMoved?: boolean;
                               strategyType?: string;
                               metaScale?: number;
+                              oiScale?: number;
                             };
                             if (m.liqPrice) liqPriceVal = m.liqPrice;
                             if (m.entryFeeUsd !== undefined) entryFeeText = `Phí mở: $${m.entryFeeUsd.toFixed(2)}`;
                             isBeMoved = Boolean(m.breakevenMoved);
                             if (m.strategyType === "SCALP") orderStrategy = "SCALP";
                             if (typeof m.metaScale === "number" && m.metaScale !== 1) orderMetaScale = m.metaScale;
+                            if (typeof m.oiScale === "number" && m.oiScale !== 1) orderOiScale = m.oiScale;
                           } catch {
                             // ignore
                           }
@@ -2757,6 +2837,17 @@ export default function App() {
                                 {orderMetaScale !== null && (
                                   <span className="ml-1 rounded border border-emerald-400/50 bg-transparent px-1 py-0.5 font-mono text-[9px] font-bold text-emerald-400">
                                     x{orderMetaScale.toFixed(2)}
+                                  </span>
+                                )}
+                                {orderOiScale !== null && (
+                                  <span
+                                    className={`ml-1 rounded border bg-transparent px-1 py-0.5 font-mono text-[9px] font-bold ${
+                                      orderOiScale > 1
+                                        ? "border-amber-400/60 text-amber-400"
+                                        : "border-rose-400/60 text-rose-400"
+                                    }`}
+                                  >
+                                    OI x{orderOiScale.toFixed(2)}
                                   </span>
                                 )}
                               </div>
@@ -2949,6 +3040,7 @@ export default function App() {
                         let closeReasonText = "";
                         let closedStrategy: "TREND" | "SCALP" = "TREND";
                         let closedMetaScale: number | null = null;
+                        let closedOiScale: number | null = null;
                         let isLearnedSample = false;
                         try {
                           const m = JSON.parse(o.metaJson) as {
@@ -2956,12 +3048,14 @@ export default function App() {
                             closeReason?: string;
                             strategyType?: string;
                             metaScale?: number;
+                            oiScale?: number;
                             metaFeatures?: unknown;
                           };
                           exitPrice = m.exitPrice;
                           closeReasonText = m.closeReason ?? "";
                           if (m.strategyType === "SCALP") closedStrategy = "SCALP";
                           if (typeof m.metaScale === "number" && m.metaScale !== 1) closedMetaScale = m.metaScale;
+                          if (typeof m.oiScale === "number" && m.oiScale !== 1) closedOiScale = m.oiScale;
                           isLearnedSample =
                             o.status === "CLOSED" &&
                             closeReasonText !== "EMERGENCY_CLOSE_SL_TP_FAILED" &&
@@ -3020,6 +3114,17 @@ export default function App() {
                             {config?.metaLabelingEnabled !== false && closedMetaScale !== null && (
                               <span className="ml-1 rounded border border-emerald-400/50 bg-transparent px-1 py-0.5 font-mono text-[9px] font-bold text-emerald-400">
                                 x{closedMetaScale.toFixed(2)}
+                              </span>
+                            )}
+                            {closedOiScale !== null && (
+                              <span
+                                className={`ml-1 rounded border bg-transparent px-1 py-0.5 font-mono text-[9px] font-bold ${
+                                  closedOiScale > 1
+                                    ? "border-amber-400/60 text-amber-400"
+                                    : "border-rose-400/60 text-rose-400"
+                                }`}
+                              >
+                                OI x{closedOiScale.toFixed(2)}
                               </span>
                             )}
                             {config?.metaLabelingEnabled !== false && isLearnedSample && (

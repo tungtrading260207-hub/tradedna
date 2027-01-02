@@ -157,6 +157,32 @@ export class BinanceFapiClient {
   }
 
   /**
+   * Kéo chuỗi lịch sử Open Interest (15m) từ Binance Futures Data API (public endpoint).
+   */
+  async fetchOpenInterestHist(
+    symbol: string,
+    period: "5m" | "15m" | "1h" = "15m",
+    limit = 100
+  ): Promise<Array<{ timestamp: number; oiCoin: number; oiUsd: number }>> {
+    const safeLimit = Math.max(2, Math.min(500, Math.round(limit)));
+    const data = await this.fetchJsonWithCluster<
+      Array<{ timestamp: number; sumOpenInterest: string; sumOpenInterestValue: string }>
+    >(
+      `/futures/data/openInterestHist?symbol=${encodeURIComponent(symbol)}&period=${period}&limit=${safeLimit}`,
+      8000
+    );
+    if (!Array.isArray(data)) return [];
+    return data
+      .map((x) => ({
+        timestamp: Number(x.timestamp),
+        oiCoin: Number(x.sumOpenInterest),
+        oiUsd: Number(x.sumOpenInterestValue),
+      }))
+      .filter((x) => Number.isFinite(x.timestamp) && x.oiCoin > 0)
+      .sort((a, b) => a.timestamp - b.timestamp);
+  }
+
+  /**
    * Lấy tỷ giá USDT/VND thực tế từ Binance P2P (public API).
    */
   async fetchUsdtVndRate(): Promise<number | null> {
